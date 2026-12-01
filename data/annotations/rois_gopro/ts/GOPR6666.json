@@ -1,0 +1,42 @@
+{
+  "filepath": "rois_gopro/ts/GOPR6666.JPG",
+  "tags": [],
+  "_media_type": "image",
+  "parking_spaces": {
+    "_cls": "Polylines",
+    "polylines": [
+      {
+        "_cls": "Polyline",
+        "id": "p_80faf61a",
+        "attributes": {},
+        "tags": [],
+        "label": "parking_space",
+        "points": [
+          [
+            [
+              0.6640541843830549,
+              0.4860799500506752
+            ],
+            [
+              0.7207462934013483,
+              0.47573612665084625
+            ],
+            [
+              0.7953411736885766,
+              0.6165712606331333
+            ],
+            [
+              0.7153754620206679,
+              0.64123730104811
+            ]
+          ]
+        ],
+        "index": 1,
+        "closed": true,
+        "filled": true,
+        "occupancy_status": "not occupied",
+        "space_id": 1
+      }
+    ]
+  }
+}
