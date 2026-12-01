@@ -452,6 +452,38 @@
         "filled": true,
         "occupancy_status": "not occupied",
         "space_id": 14
+      },
+      {
+        "_cls": "Polyline",
+        "id": "p_6e6b82c5",
+        "attributes": {},
+        "tags": [],
+        "label": "parking_space",
+        "points": [
+          [
+            [
+              0.2111344537815126,
+              0.37599206349206343
+            ],
+            [
+              0.1953003120124805,
+              0.3331599930663893
+            ],
+            [
+              0.06204498179927198,
+              0.40249609984399376
+            ],
+            [
+              0.06560749299719885,
+              0.45915032679738566
+            ]
+          ]
+        ],
+        "index": 15,
+        "closed": true,
+        "filled": true,
+        "occupancy_status": "not occupied",
+        "space_id": 15
       }
     ]
   }
