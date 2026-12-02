@@ -370,22 +370,31 @@ def _load_kaggle_parking(skip_paths: set[str], log) -> list[dict]:
 SKIP_DATA_FOLDERS = {"annotations", "observe"}
 
 
-def _load_metapklot(skip_paths: set[str]) -> list[dict]:
+def _load_metapklot(skip_paths: set[str], folders: set[str] | None = None) -> list[dict]:
     """MetaPKLot의 원본 spots JSON에서 사진별 주차칸 좌표와 점유 상태를 읽는다."""
-    root = DATA_DIR / "metapklot"
     items = []
-    for source, directory in (("CNRPark-EXT", "cnrpark"), ("PLds", "plds")):
-        if not (root / directory).is_dir():
+    seen = set()
+    for location, source in (
+        ("cnrpark", "CNRPark-EXT"),
+        ("metapklot/cnrpark", "CNRPark-EXT"),
+        ("metapklot/plds", "PLds"),
+    ):
+        images = DATA_DIR / location
+        if not _in_selected_folder(location, folders) or not images.is_dir():
             continue
-        for file in sorted((root / "annotations" / directory).glob("*_spots.json")):
+        annotations = images.parent / "annotations" / images.name
+        for file in sorted(annotations.glob("*_spots.json")):
             data = json.loads(file.read_bytes())
             by_image = defaultdict(list)
             for annotation in data["annotations"]:
                 by_image[annotation["image_id"]].append(annotation)
             for image in data["images"]:
-                relative = Path(image["file_name"]).relative_to(source)
-                path = root / directory / relative
-                if not path.is_file() or str(path) in skip_paths:
+                filename = image["file_name"]
+                path = images / Path(filename).relative_to(source)
+                if filename in seen or not path.is_file():
+                    continue
+                if str(path) in skip_paths:
+                    seen.add(filename)
                     continue
                 polygons = []
                 for annotation in by_image[image["id"]]:
@@ -397,6 +406,7 @@ def _load_metapklot(skip_paths: set[str]) -> list[dict]:
                     status = {0: "not occupied", 1: "occupied"}[annotation["category_id"]]
                     polygons.append({"points": points, "status": status, "label": "parking_space"})
                 if polygons:
+                    seen.add(filename)
                     items.append({"rel": path.relative_to(DATA_DIR).as_posix(), "path": path, "polygons": polygons})
     return items
 
@@ -442,7 +452,7 @@ def collect_samples(log, folders: set[str] | None = None) -> list[dict]:
         log("[데이터] Kaggle 폴더 제외")
     if allowed is not None:
         kaggle = [item for item in kaggle if _in_selected_folder(str(item.get("rel") or ""), allowed)]
-    metapklot = _load_metapklot(skip) if allowed is None or "metapklot" in allowed else []
+    metapklot = _load_metapklot(skip, allowed)
     total = len(local) + len(huggingface) + len(kaggle) + len(metapklot)
     chosen = "전체" if allowed is None else ", ".join(sorted(allowed))
     log(

@@ -841,6 +841,9 @@ def iter_annotation_sources() -> list[tuple[str, list[dict]]]:
     for path in sorted(ANNOT_DIR.rglob("*.json")):
         if path.name.startswith("_") or _is_raw_label_dir(path):
             continue
+        # CNRPark 카메라별 COCO 파일은 학습 로더에서 사진 단위로 읽는다.
+        if path.parent == ANNOT_DIR / "cnrpark" and path.name.endswith("_spots.json"):
+            continue
         try:
             under = path.relative_to(cctv)
         except ValueError:
