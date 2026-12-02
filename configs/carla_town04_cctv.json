@@ -1,0 +1,11 @@
+{
+  "map": "Town04_Opt",
+  "source": "https://github.com/qintonguav/e2e-parking-carla/blob/master/data_generation/parking_position.py",
+  "horizontal_fov": 75,
+  "cameras": [
+    {"name": "CAM01", "location": [266, -240, 9], "look_at": [278, -221, 0.15]},
+    {"name": "CAM02", "location": [304, -240, 9], "look_at": [293, -221, 0.15]},
+    {"name": "CAM03", "location": [304, -183, 9], "look_at": [293, -201, 0.15]},
+    {"name": "CAM04", "location": [266, -183, 9], "look_at": [278, -201, 0.15]}
+  ]
+}

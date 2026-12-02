@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import (
     QComboBox,
@@ -19,25 +21,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from parking.training.prepare import MODELS_DIR, list_data_folders
-from parking.training.yolo_ft import TEST_ROUND_2_AUGMENTATION, TEST_ROUND_2_HELP
-
-# 주차칸 탐지/분할/기울어진 사각형/꼭짓점 파인튜닝에 쓰는 Ultralytics 가중치.
-YOLO_MODELS = (
-    ("YOLOv8n", "yolov8n.pt"),
-    ("YOLOv8n-obb", "yolov8n-obb.pt"),
-    ("YOLOv8n-seg", "yolov8n-seg.pt"),
-    ("YOLOv8s-seg", "yolov8s-seg.pt"),
-    ("YOLOv8m-seg", "yolov8m-seg.pt"),
-    ("YOLOv8l-seg", "yolov8l-seg.pt"),
-    ("YOLO11n", "yolo11n.pt"),
-    ("YOLO11n-obb", "yolo11n-obb.pt"),
-    ("YOLO11n-seg", "yolo11n-seg.pt"),
-    ("YOLO11s-seg", "yolo11s-seg.pt"),
-    ("YOLO11m-seg", "yolo11m-seg.pt"),
-    ("YOLO11l-seg", "yolo11l-seg.pt"),
-    ("YOLO11s-pose", "yolo11s-pose.pt"),
-)
+from parking.training.prepare import list_data_folders
+from parking.training.yolo_ft import PRETRAINED_POSE, TEST_ROUND_2_AUGMENTATION, TEST_ROUND_2_HELP, training_starters
 
 
 class TrainWorker(QThread):
@@ -105,7 +90,7 @@ class ModelCard(QFrame):
         h.setStyleSheet("color:#e7eef7;font-size:18px;font-weight:700;")
         layout.addWidget(h)
 
-        self.subtitle = QLabel("YOLO11n-seg")
+        self.subtitle = QLabel()
         self.subtitle.setStyleSheet("color:#2ec4b6;font-size:12px;font-weight:600;")
         layout.addWidget(self.subtitle)
 
@@ -117,11 +102,10 @@ class ModelCard(QFrame):
         form = QFormLayout()
         form.setSpacing(6)
         self.model = QComboBox()
-        self.reload_models()
         self.epochs = QSpinBox()
         self.epochs.setRange(1, 200)
         self.epochs.setValue(5)
-        self.epoch_label = QLabel()
+        self.epoch_label = QLabel("추가 에폭")
         self.batch = QSpinBox()
         self.batch.setRange(1, 128)
         self.batch.setValue(4)
@@ -170,29 +154,31 @@ class ModelCard(QFrame):
         layout.addWidget(self.folders)
         self.reload_folders()
 
-        self.btn = QPushButton("학습 시작")
+        self.btn = QPushButton("추가 학습 시작")
         self.model.currentIndexChanged.connect(self._sync_model)
-        self._sync_model()
+        self.reload_models()
         self.btn.clicked.connect(self.start_clicked.emit)
         layout.addWidget(self.btn)
 
     def reload_models(self) -> None:
-        selected = self.model.currentData() or "yolo11n-seg.pt"
+        selected = self.model.currentIndex()
         self.model.clear()
-        for label, weights in YOLO_MODELS:
-            self.model.addItem(label, weights)
-        for directory in ("yolo_spaces", "yolo_corners"):
-            for weights in sorted((MODELS_DIR / directory).glob("*.pt")):
-                if weights.is_file():
-                    self.model.addItem(f"추가 학습 · {weights.name}", str(weights))
-        index = self.model.findData(selected)
-        self.model.setCurrentIndex(index if index >= 0 else self.model.findData("yolo11n-seg.pt"))
+        segment, pose = training_starters()
+        pose_label = "YOLO11s-Pose (기본 사전학습)" if pose == PRETRAINED_POSE else "YOLO11s-Pose"
+        choice = -1
+        for index, (label, path) in enumerate((("YOLO11n-Seg", segment), (pose_label, pose))):
+            available = path == PRETRAINED_POSE or Path(path).is_file()
+            self.model.addItem(label if available else f"{label} (파일 없음)", path)
+            self.model.setItemData(index, path, Qt.ItemDataRole.ToolTipRole)
+            self.model.model().item(index).setEnabled(available)
+            if available and (choice < 0 or selected == index):
+                choice = index
+        self.model.setCurrentIndex(choice)
+        self._sync_model()
 
     def _sync_model(self):
-        saved_model = self.model.currentIndex() >= len(YOLO_MODELS)
-        self.subtitle.setText(self.model.currentText())
-        self.epoch_label.setText("추가 에폭" if saved_model else "에폭")
-        self.btn.setText("추가 학습 시작" if saved_model else "학습 시작")
+        self.subtitle.setText(self.model.currentText() or "시작 모델 파일이 없습니다.")
+        self.btn.setEnabled(self.model.isEnabled() and self.model.currentIndex() >= 0)
 
     def reload_folders(self) -> None:
         previous = {
@@ -221,8 +207,8 @@ class ModelCard(QFrame):
         return {name: float(spin.value()) for name, spin in self.aug_spins.items()}
 
     def set_busy(self, busy: bool):
-        self.btn.setEnabled(not busy)
         self.model.setEnabled(not busy)
+        self._sync_model()
         self.epochs.setEnabled(not busy)
         self.batch.setEnabled(not busy)
         for spin in self.aug_spins.values():
@@ -238,6 +224,7 @@ class ModelCard(QFrame):
 
 class TrainPage(QWidget):
     status_message = pyqtSignal(str)
+    model_saved = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -295,6 +282,10 @@ class TrainPage(QWidget):
             QMessageBox.information(self, "학습", "이미 학습이 진행 중입니다.")
             return
         epochs, batch, model_name = self.yolo_card.params()
+        if model_name != PRETRAINED_POSE and not Path(model_name).is_file():
+            self.yolo_card.reload_models()
+            QMessageBox.warning(self, "학습", "선택한 시작 모델 파일을 찾을 수 없습니다.")
+            return
         folders = self.yolo_card.selected_folders()
         if not folders:
             QMessageBox.information(self, "학습", "사용할 data 폴더를 하나 이상 선택하세요.")
@@ -329,6 +320,7 @@ class TrainPage(QWidget):
     def _on_done(self, path: str):
         self.yolo_card.reload_models()
         self._set_busy(False)
+        self.model_saved.emit(path)
         self._append(f"=== 완료: {path} ===")
         QMessageBox.information(self, "학습 완료", f"가중치 저장:\n{path}")
 
