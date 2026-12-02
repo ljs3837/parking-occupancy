@@ -318,7 +318,7 @@ class TrainPage(QWidget):
     def _stop(self):
         if self.worker and self.worker.isRunning():
             self.worker.request_stop()
-            self._append("[UI] 중지 요청… (현재 epoch/배치 끝난 뒤 반영)")
+            self._append("[UI] 중지 요청… 현재 배치가 끝나면 검증 후 best.pt를 저장하고 멈춥니다")
 
     def _on_done(self, path: str):
         self.yolo_card.reload_models()

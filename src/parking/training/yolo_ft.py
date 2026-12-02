@@ -45,23 +45,48 @@ TEST_ROUND_2_HELP = {
         "장면을 부자연스럽게 섞을 수 있어 2차 테스트 기본은 끕니다."
     ),
 }
-# Ultralytics는 MPS/CPU에서 workers를 0으로 강제한다. 아래에서 콜백으로 다시 올린다.
+# CUDA에서 쓰는 DataLoader 워커 수. MPS/CPU는 Ultralytics가 안정성을 위해 0으로 낮춘다(그대로 둔다).
 DATALOADER_WORKERS = 4
+# 검증 점수가 이 에포크 수 동안 나아지지 않으면 멈춘다. 최고 점수 가중치(best.pt)를 저장한다.
+EARLY_STOP_PATIENCE = 10
 
 
-def _force_dataloader_workers(model, workers: int, log) -> None:
-    """MPS/CPU에서도 DataLoader 워커를 강제로 살린다. Mac+GUI에서는 불안정할 수 있다."""
+def _attach_stop(model, should_stop, state: dict) -> None:
+    """학습 탭의 중지 버튼을 배치 단위로 반영한다. Ultralytics가 검증·best.pt 저장 후 끝낸다."""
+    if should_stop is None:
+        return
 
-    def on_pretrain_routine_start(trainer):
-        if trainer.args.workers == workers:
-            return
-        log(
-            f"[YOLO] Ultralytics가 workers={trainer.args.workers}로 막아서 "
-            f"{workers}로 강제 복구 (불안정하면 0으로 되돌리세요)"
-        )
-        trainer.args.workers = workers
+    def on_train_batch_end(trainer):
+        if not trainer.stop and should_stop():
+            trainer.stop = True
+            state["stopped_epoch"] = trainer.epoch + 1
 
-    model.add_callback("on_pretrain_routine_start", on_pretrain_routine_start)
+    model.add_callback("on_train_batch_end", on_train_batch_end)
+
+
+def _validation_summary(yaml_path: Path) -> str:
+    """검증에 들어간 이미지 수. 검증셋이 다른 실행끼리 점수를 비교하지 않도록 남긴다."""
+    images = Path(yaml_path).parent / "images" / "val"
+    if not images.is_dir():
+        return "unknown"
+    return str(sum(1 for path in images.iterdir() if path.is_file()))
+
+
+def _score_lines(results) -> list[str]:
+    """최종 검증(best.pt) 점수를 .txt에 남길 줄로 만든다."""
+    metrics = getattr(results, "results_dict", None) or {}
+    lines = []
+    for key, label in (
+        ("metrics/mAP50(M)", "val_mask_mAP50"),
+        ("metrics/mAP50-95(M)", "val_mask_mAP50-95"),
+        ("metrics/mAP50(B)", "val_box_mAP50"),
+        ("metrics/mAP50-95(B)", "val_box_mAP50-95"),
+        ("metrics/mAP50(P)", "val_pose_mAP50"),
+    ):
+        value = _metric(metrics, key)
+        if value is not None:
+            lines.append(f"{label}: {value:.4f}")
+    return lines
 
 
 def _format_duration(seconds: float) -> str:
@@ -199,7 +224,8 @@ def train_yolo(
     run_name = dest.stem
     log(f"[YOLO] 저장 파일: {dest.name}")
     _attach_progress(model, log)
-    _force_dataloader_workers(model, DATALOADER_WORKERS, log)
+    stop_state: dict = {}
+    _attach_stop(model, should_stop, stop_state)
     results = model.train(
         data=str(yaml_path),
         epochs=epochs,
@@ -213,9 +239,12 @@ def train_yolo(
         workers=DATALOADER_WORKERS,
         device=device,
         amp=amp,
-        patience=max(3, epochs),
+        patience=EARLY_STOP_PATIENCE,
         **augmentation,
     )
+    stopped = stop_state.get("stopped_epoch")
+    if stopped:
+        log(f"[YOLO] 중지 요청으로 에포크 {stopped}/{epochs}에서 멈춤 · 그때까지의 best.pt를 저장합니다")
 
     best = Path(results.save_dir) / "weights" / "best.pt"
     if not best.is_file():
@@ -228,14 +257,18 @@ def train_yolo(
         raise RuntimeError(f"YOLO best.pt를 찾지 못했습니다: {best}")
 
     used_folders = sorted(folders) if folders is not None else list_data_folders()
+    epoch_text = f"{stopped}/{epochs} (stopped, best only)" if stopped else str(epochs)
+    score_text = "".join(f"{line}\n" for line in _score_lines(results))
     dest.with_suffix(".txt").write_text(
-        f"YOLO {task} ({model_name})\n"
+        f"YOLO {task} ({Path(model_name).name})\n"
         f"labels: "
         f"{'four keypoints' if task == 'pose' else 'bbox' if task == 'detect' else 'oriented rectangle' if task == 'obb' else 'polygon'}"
         f" parking_space (occupancy ignored)\n"
         f"device: {device_label()}\n"
-        f"epochs: {epochs}\nbatch: {batch}\nimgsz: {imgsz}\n"
+        f"epochs: {epoch_text}\nbatch: {batch}\nimgsz: {imgsz}\npatience: {EARLY_STOP_PATIENCE}\n"
         f"data: {', '.join(used_folders)}\n"
+        f"val_images: {_validation_summary(yaml_path)}\n"
+        f"{score_text}"
         f"augmentation: {augmentation_text}\n"
         f"file: {dest.name}\nsource_run: {best}\n",
         encoding="utf-8",

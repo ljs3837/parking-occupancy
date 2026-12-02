@@ -411,6 +411,33 @@ def _load_metapklot(skip_paths: set[str], folders: set[str] | None = None) -> li
     return items
 
 
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+
+
+def _is_negative_folder(name: str) -> bool:
+    """이름에 negative가 들어간 data 폴더(예: 'Negative Sample')는 주차칸 없는 배경 사진이다."""
+    return "negative" in name.lower()
+
+
+def _load_negatives(skip_paths: set[str], folders: set[str] | None) -> list[dict]:
+    """배경 사진을 빈 라벨로 넣는다. 보도블록·차선처럼 주차칸으로 오인하는 장면의 오탐을 줄인다."""
+    if not DATA_DIR.is_dir():
+        return []
+    items = []
+    for folder in sorted(DATA_DIR.iterdir()):
+        if not folder.is_dir() or not _is_negative_folder(folder.name):
+            continue
+        if folders is not None and folder.name not in folders:
+            continue
+        for path in sorted(folder.rglob("*")):
+            if path.suffix.lower() not in IMAGE_SUFFIXES or not path.is_file() or str(path) in skip_paths:
+                continue
+            items.append(
+                {"rel": path.relative_to(DATA_DIR).as_posix(), "path": path, "polygons": [], "negative": True}
+            )
+    return items
+
+
 def list_data_folders() -> list[str]:
     """학습에 넣을 수 있는 data 바로 아래 폴더. 기본 선택은 이 전체다."""
     if not DATA_DIR.is_dir():
@@ -453,14 +480,16 @@ def collect_samples(log, folders: set[str] | None = None) -> list[dict]:
     if allowed is not None:
         kaggle = [item for item in kaggle if _in_selected_folder(str(item.get("rel") or ""), allowed)]
     metapklot = _load_metapklot(skip, allowed)
-    total = len(local) + len(huggingface) + len(kaggle) + len(metapklot)
+    negatives = _load_negatives(skip, allowed)
+    total = len(local) + len(huggingface) + len(kaggle) + len(metapklot) + len(negatives)
     chosen = "전체" if allowed is None else ", ".join(sorted(allowed))
     log(
         f"[데이터] 합계 {total}장 "
-        f"(로컬 {len(local)} + 허깅페이스 {len(huggingface)} + Kaggle {len(kaggle)} + MetaPKLot {len(metapklot)}) "
+        f"(로컬 {len(local)} + 허깅페이스 {len(huggingface)} + Kaggle {len(kaggle)} + MetaPKLot {len(metapklot)}"
+        f" + 배경 {len(negatives)}) "
         f"· 폴더 {chosen}"
     )
-    return local + huggingface + kaggle + metapklot
+    return local + huggingface + kaggle + metapklot + negatives
 
 
 def _pose_labels(polygons: list[dict]) -> list[str]:
@@ -552,6 +581,7 @@ def build_yolo_dataset(
 
     n_img = 0
     n_occluded = 0
+    n_negative = 0
     pose_counts = {"train": 0, "val": 0}
     for split, s in rows:
         src = Path(s["path"])
@@ -583,6 +613,12 @@ def build_yolo_dataset(
             lines.append("0 " + " ".join(coords))
         if task == "pose":
             lines = _pose_labels(polygons)
+        if s.get("negative"):
+            # 배경 사진: 빈 라벨 파일이면 Ultralytics가 "주차칸 없음"으로 학습한다.
+            (data_dir / "labels" / split / f"{stem}.txt").write_text("", encoding="utf-8")
+            n_negative += 1
+            n_img += 1
+            continue
         if not lines:
             dst_img.unlink(missing_ok=True)
             continue
@@ -613,6 +649,8 @@ def build_yolo_dataset(
         n_img += 1
 
     log(f"[YOLO] synthetic partial occlusion: {n_occluded} train images; full labels retained")
+    if n_negative:
+        log(f"[YOLO] 배경(주차칸 없음) 사진 {n_negative}장을 빈 라벨로 학습에 포함")
     if task == "pose" and not all(pose_counts.values()):
         raise RuntimeError("Pose 학습과 검증에 각각 꼭짓점 라벨이 있는 이미지가 필요합니다.")
     keypoint_config = ["kpt_shape: [4, 3]"] if task == "pose" else []

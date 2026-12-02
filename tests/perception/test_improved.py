@@ -69,10 +69,10 @@ class LiveCornerDecodingTests(unittest.TestCase):
         self.assertEqual(calls[0]["imgsz"],960)
         self.assertEqual(calls[0]["conf"],0.375)
 
-    def test_sidebar_confidence_reaches_vehicle_and_space_inference(self):
+    def test_sidebar_confidence_reaches_space_inference_only(self):
         from types import SimpleNamespace
         import torch
-        from parking.perception.live import LiveDetector
+        from parking.perception.live import VEHICLE_CONF, LiveDetector
         box=SimpleNamespace(cls=torch.tensor([2.]),xyxy=torch.tensor([[10.,10.,60.,70.]]),conf=torch.tensor([.8]))
         result=SimpleNamespace(boxes=[box],names={2:"car"},masks=None,keypoints=None)
         calls=[]
@@ -86,13 +86,27 @@ class LiveCornerDecodingTests(unittest.TestCase):
         detector._vehicle_model=model
         detector._ready=True
         detector.predict(frame)
-        self.assertEqual(calls[-1]["conf"],0.5)
+        # 차량 탐지는 주차칸 임계값과 분리된 고정값을 쓴다.
+        self.assertEqual(calls[-1]["conf"],VEHICLE_CONF)
         self.assertEqual(calls[-1]["imgsz"],640)
         detector.kind="occupancy"
         detector._space_model=model
         detector.predict_spaces(frame)
         self.assertEqual(calls[-1]["conf"],0.5)
         self.assertEqual(calls[-1]["imgsz"],640)
+
+    def test_space_inference_options_follow_model_metadata(self):
+        import json, tempfile
+        from pathlib import Path
+        from parking.perception.live import load_space_inference
+        with tempfile.TemporaryDirectory() as directory:
+            weights=Path(directory)/"model.pt"
+            self.assertEqual(load_space_inference(weights)["tiled"],False)
+            weights.with_suffix(".json").write_text(json.dumps(
+                {"inference_imgsz":960,"tiled":True,"selected_stage":"quad_only","snap_lines":False,"quad_fit":"enclosing"}))
+            options=load_space_inference(weights)
+        self.assertEqual((options["imgsz"],options["tiled"],options["stage"],options["quad_fit"]),(960,True,"quad_only","enclosing"))
+        self.assertFalse(options["snap_lines"])
 
     def test_obb_corners_are_kept_as_tilted_polygon(self):
         from types import SimpleNamespace

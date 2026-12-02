@@ -101,9 +101,12 @@ class AppShell(QMainWindow):
         self.conf_box.setSingleStep(0.025)
         self.conf_box.setDecimals(3)
         self.conf_box.setValue(0.375)
-        self.conf_box.setToolTip("이 점수보다 낮은 검출은 화면에 나오지 않습니다. 모델을 다시 학습하지 않습니다.")
+        self.conf_box.setToolTip(
+            "주차칸 모델에서 이 점수보다 낮은 검출은 버립니다. 차량 탐지 임계값(0.35)과는 별개이며 "
+            "모델을 다시 학습하지 않습니다."
+        )
         self.conf_box.valueChanged.connect(self._apply_inference_options)
-        infer_form.addRow("임계값", self.conf_box)
+        infer_form.addRow("주차칸 임계값", self.conf_box)
         nav_layout.addLayout(infer_form)
 
         layout.addWidget(nav)
