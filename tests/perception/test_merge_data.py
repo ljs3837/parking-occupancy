@@ -5,18 +5,33 @@ import numpy as np,cv2
 from parking.training import prepare
 
 class MergeDataTests(unittest.TestCase):
-    def test_repetition_happens_after_split(self):
-        samples=[{'rel':f'cctv/jongsu/image{i}.jpg'} for i in range(10)]+[{'rel':f'cctv_image/cam/image{i}.jpg'} for i in range(4)]+[{'rel':f'huggingface/image{i}.jpg'} for i in range(5)]+[{'rel':f'kaggle/parking-space-top-view/{i}.jpg'} for i in range(3)]+[{'rel':f'kaggle/mmu-parking-slots/image{i}.jpg'} for i in range(6)]
-        rows,n_cctv,n_kaggle=prepare._split_rows(samples,cctv_repeat=3)
-        validation=[s['rel'] for split,s in rows if split=='val']
+    def test_val_split_takes_about_20_percent_of_cctv_and_gopro_only(self):
+        rels=[f'cctv/lot{i}/image{i}.jpg' for i in range(50)]+[f'rois_gopro/GOPR{1000+i:04d}.JPG' for i in range(100)]+[f'cctv_image/cam/image{i}.jpg' for i in range(30)]
+        val=prepare.make_val_split(rels)
+        self.assertEqual(val,prepare.make_val_split(list(reversed(rels))))
+        cctv=[r for r in val if r.startswith('cctv/')]
+        gopro=[r for r in val if r.startswith('rois_gopro/')]
+        self.assertEqual(len(cctv),10)
+        self.assertGreaterEqual(len(gopro),20)
+        self.assertLess(len(gopro),30)
+        self.assertFalse([r for r in val if r.startswith('cctv_image/')])
+        # GoPro는 번호 10장 묶음째로 검증에 들어간다.
+        blocks={int(r[-8:-4])//prepare.GOPRO_BLOCK for r in gopro}
+        self.assertEqual(len(gopro),len(blocks)*prepare.GOPRO_BLOCK)
+
+    def test_split_rows_uses_val_list_and_drops_gopro_neighbors(self):
+        samples=[{'rel':f'cctv/lot{i}/image{i}.jpg'} for i in range(5)]+[{'rel':f'rois_gopro/GOPR{100+i:04d}.JPG'} for i in range(30)]+[{'rel':'cctv_image/cam/a.jpg'}]
+        val_rels={'cctv/lot0/image0.jpg'}|{f'rois_gopro/GOPR{n:04d}.JPG' for n in range(110,120)}
+        rows,counts=prepare._split_rows(samples,val_rels)
+        validation={s['rel'] for split,s in rows if split=='val'}
         train=[s['rel'] for split,s in rows if split=='train']
-        self.assertEqual(n_cctv,10)
-        self.assertEqual(n_kaggle,3)
-        self.assertEqual(len(validation),13)
-        self.assertTrue(all(name.startswith('cctv/') or name.startswith('kaggle/parking-space-top-view/') for name in validation))
-        self.assertTrue(all(name.startswith(('cctv_image/','huggingface/','kaggle/mmu-parking-slots/')) for name in train))
-        self.assertFalse(set(validation)&set(train))
-        self.assertTrue(all(train.count(name)==1 for name in train))
+        self.assertEqual(validation,val_rels)
+        self.assertEqual((counts['cctv'],counts['rois_gopro'],counts['buffer']),(1,10,4))
+        for gone in (108,109,120,121):
+            self.assertNotIn(f'rois_gopro/GOPR{gone:04d}.JPG',train)
+        self.assertIn('rois_gopro/GOPR0107.JPG',train)
+        self.assertIn('cctv_image/cam/a.jpg',train)
+        self.assertEqual(len(train),len(set(train)))
 
     def test_augmentation_preserves_validation_and_output_guard(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -30,7 +45,7 @@ class MergeDataTests(unittest.TestCase):
             samples.append({'rel':'blackbox/lot/train.png','path':train_image,'polygons':[{'points':[[.2,.2],[.8,.2],[.8,.8],[.2,.8]],'label':'parking_space'}]})
             with patch.object(prepare,'RUNS_DIR',run_root), patch.object(prepare,'occlude_slots',lambda image, polygons, seed=42: (image, 1)):
                 output=run_root/'dataset'
-                prepare.build_yolo_dataset(lambda _:None,samples=samples,output_dir=output,cctv_repeat=2)
+                prepare.build_yolo_dataset(lambda _:None,samples=samples,output_dir=output,val_rels=[s['rel'] for s in samples[:5]])
                 self.assertEqual(len(list((output/'images/val').glob('*'))),5)
                 train_sources={p.stem.split('_')[0] for p in (output/'images/train').glob('*')}
                 val_sources={p.stem.split('_')[0] for p in (output/'images/val').glob('*')}
@@ -41,7 +56,7 @@ class MergeDataTests(unittest.TestCase):
                     base=label.with_name(label.name.replace('_occluded',''))
                     self.assertEqual(label.read_bytes(),base.read_bytes())
                 with self.assertRaises(ValueError):
-                    prepare.build_yolo_dataset(lambda _:None,samples=samples,output_dir=root,cctv_repeat=1)
+                    prepare.build_yolo_dataset(lambda _:None,samples=samples,output_dir=root,val_rels=[])
                 self.assertTrue(samples[0]['path'].is_file())
 
     def test_obb_labels_keep_four_corners(self):
@@ -58,7 +73,7 @@ class MergeDataTests(unittest.TestCase):
             }]
             with patch.object(prepare, "RUNS_DIR", run_root), patch.object(prepare, "occlude_slots", lambda image, polygons, seed=42: (image, 0)):
                 output = run_root / "obb"
-                prepare.build_yolo_dataset(lambda _: None, samples=samples, output_dir=output, cctv_repeat=1, task="obb")
+                prepare.build_yolo_dataset(lambda _: None, samples=samples, output_dir=output, val_rels=["cctv/jongsu/image0.png"], task="obb")
             label = next((output / "labels").rglob("*.txt"))
             row = label.read_text(encoding="utf-8").strip().split()
             self.assertEqual(row[0], "0")

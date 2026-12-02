@@ -227,7 +227,13 @@ class ModelCard(QFrame):
         self.batch.setEnabled(not busy)
         for spin in self.aug_spins.values():
             spin.setEnabled(not busy)
-        self.folders.setEnabled(not busy)
+        # 목록 자체를 끄면 스크롤도 막힌다. 학습 중에는 체크만 못 바꾸게 하고 스크롤은 살린다.
+        for index in range(self.folders.count()):
+            item = self.folders.item(index)
+            if busy:
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
+            else:
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
 
 
 class TrainPage(QWidget):
