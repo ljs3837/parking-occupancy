@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from parking.app.paths import ANNOT_DIR, DATA_DIR, IMAGE_EXTS, VIDEO_EXTS
+from parking.common.metapklot import CNR_SOURCE, SpotImage, cnr_image_location, read_spot_index, spots_directory
 
 # AI Hub 블랙박스 라벨 → 색인 표시용
 _AIHUB_PARKING_SEG = {"Parking Space"}
@@ -528,8 +529,29 @@ def _mmu_polygons(rel: str) -> list[dict]:
     return _yolo_seg_polygons(file_path.read_text(encoding="utf-8"))
 
 
+@lru_cache(maxsize=2)
+def _camera_spots(path: Path, mtime_ns: int) -> dict[str, SpotImage]:
+    return read_spot_index(path)
+
+
+def _cnr_spot_image(rel: str) -> SpotImage | None:
+    match = cnr_image_location(rel)
+    if match is None:
+        return None
+    location, filename = match
+    camera = filename.split("/", 1)[0]
+    if not camera.startswith("camera") or not camera[6:].isdigit():
+        return None
+    source = spots_directory(DATA_DIR / location) / f"cnr-camera-{camera[6:]}_spots.json"
+    try:
+        index = _camera_spots(source, source.stat().st_mtime_ns)
+    except (OSError, json.JSONDecodeError):
+        return None
+    return index.get(f"{CNR_SOURCE}/{filename}")
+
+
 def external_polygons(rel: str) -> list[dict]:
-    """허깅페이스 PKLot와 케글 라벨을 색인 화면용 칸으로 읽는다."""
+    """공개 데이터셋 원본 라벨을 색인 화면용 칸으로 읽는다."""
     rel = Path(rel).as_posix()
     if rel.startswith("huggingface/"):
         return list(_pklot_polygons_index().get(rel) or [])
@@ -539,11 +561,21 @@ def external_polygons(rel: str) -> list[dict]:
         return _top_view_polygons(DATA_DIR / rel)
     if rel.startswith("kaggle/mmu-parking-slots/"):
         return _mmu_polygons(rel)
-    return []
+    image = _cnr_spot_image(rel)
+    if image is None:
+        return []
+    return [
+        {
+            "points": poly["points"],
+            "tags": ["occupied" if poly["status"] == "occupied" else "empty"],
+            "label": poly["label"],
+        }
+        for poly in image.polygons()
+    ]
 
 
 def has_source_annotation(rel: str) -> bool:
-    """우리 색인 또는 허깅페이스·케글 원본 라벨이 있으면 참."""
+    """우리 색인 또는 공개 데이터셋 원본 라벨이 있으면 참."""
     rel_path = Path(rel)
     if annot_path(rel_path).is_file():
         return True
@@ -558,6 +590,9 @@ def has_source_annotation(rel: str) -> bool:
         return (DATA_DIR / rel_path).with_suffix(".json").is_file()
     if posix.startswith("kaggle/mmu-parking-slots/"):
         return bool(_mmu_polygons(posix))
+    image = _cnr_spot_image(posix)
+    if image is not None:
+        return bool(image.spots)
     return any(path.is_file() for path in placed_annotation_paths(posix))
 
 

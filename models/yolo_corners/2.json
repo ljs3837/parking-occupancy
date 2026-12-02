@@ -1,0 +1,14 @@
+{
+  "rank": 2,
+  "architecture": "YOLO11s-Pose",
+  "task": "pose",
+  "original_path": "outputs/train/full_pose_seg/runs/yolo11s_pose/weights/best.pt",
+  "sha256": "9282a0e013ce7827f826ef04c20c7b19c25e595d533a86f59e182601eaa52a6f",
+  "inference_imgsz": 640,
+  "tiled": false,
+  "selected_stage": "raw",
+  "snap_lines": false,
+  "domain_macro_f1": 0.6416454417583135,
+  "matched_iou": 0.8328469359307452,
+  "comparison": "models/parking_model_comparison.json"
+}

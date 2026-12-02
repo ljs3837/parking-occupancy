@@ -1,4 +1,4 @@
 {
-  "model": "models/yolo_spaces/yolo11s_seg_1.pt",
-  "reason": "User requested YOLO11s; experimental validation settings"
+  "model": "models/yolo_spaces/1.pt",
+  "reason": "YOLO11n-Seg had the highest parking-space polygon F1 in the 47-image comparison."
 }

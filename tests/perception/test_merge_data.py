@@ -5,6 +5,45 @@ import numpy as np,cv2
 from parking.training import prepare
 
 class MergeDataTests(unittest.TestCase):
+    def test_cnr_folder_log_counts_selected_samples_and_their_annotation_sources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data = Path(directory)
+            spots = {
+                "images": [{"id": 1, "file_name": "CNRPark-EXT/cam/one.jpg", "width": 10, "height": 10}],
+                "annotations": [{"image_id": 1, "category_id": 0, "segmentation": [[0, 0, 8, 0, 8, 8, 0, 8]]}],
+            }
+            for root in (data, data / "cnrpark_subset"):
+                image = root / "cnrpark/cam/one.jpg"
+                image.parent.mkdir(parents=True)
+                image.touch()
+                source = root / "annotations/cnrpark/camera_spots.json"
+                source.parent.mkdir(parents=True)
+                source.write_text(json.dumps(spots), encoding="utf-8")
+
+            edited = {
+                "rel": "cnrpark_subset/edited.jpg",
+                "path": data / "cnrpark_subset/edited.jpg",
+                "polygons": [{"points": [[0, 0], [1, 0], [1, 1], [0, 1]]}],
+            }
+            with (
+                patch.object(prepare, "DATA_DIR", data),
+                patch.object(prepare, "_load_local_annotations", return_value=[edited]),
+            ):
+                logs = []
+                samples = prepare.collect_samples(logs.append, {"cnrpark_subset"})
+                self.assertEqual(len(samples), 2)
+                self.assertIn("[데이터] cnrpark_subset 반영 2장 · 주차면 2개", logs)
+                self.assertIn("합계 2장", logs[-1])
+                self.assertIn("편집기 색인 1장", logs[-1])
+                self.assertIn("카메라별 원본 색인(*_spots.json) 1장", logs[-1])
+
+                logs.clear()
+                samples = prepare.collect_samples(logs.append, {"cnrpark", "cnrpark_subset"})
+                self.assertEqual(len(samples), 2)
+                self.assertIn("[데이터] cnrpark 반영 1장 · 주차면 1개", logs)
+                self.assertIn("[데이터] cnrpark_subset 반영 1장 · 주차면 1개", logs)
+                self.assertTrue(any("겹치는 사진" in line for line in logs))
+
     def test_repetition_happens_after_split(self):
         samples=[{'rel':f'cctv/jongsu/image{i}.jpg'} for i in range(10)]+[{'rel':f'cctv_image/cam/image{i}.jpg'} for i in range(4)]+[{'rel':f'huggingface/image{i}.jpg'} for i in range(5)]+[{'rel':f'kaggle/parking-space-top-view/{i}.jpg'} for i in range(3)]+[{'rel':f'kaggle/mmu-parking-slots/image{i}.jpg'} for i in range(6)]
         rows,n_cctv,n_kaggle=prepare._split_rows(samples,cctv_repeat=3)

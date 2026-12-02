@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QSignalBlocker, Qt
 from PyQt6.QtWidgets import (
     QDoubleSpinBox,
     QFrame,
@@ -64,6 +64,7 @@ class AppShell(QMainWindow):
         self.monitor.status_message.connect(self._set_status)
         self.train = TrainPage()
         self.train.status_message.connect(self._set_status)
+        self.train.model_saved.connect(lambda path: self.refresh_models(trained_path=path))
 
         for key, title, page in [
             ("home", "홈", self.home),
@@ -90,7 +91,10 @@ class AppShell(QMainWindow):
         nav_layout.addWidget(refresh_models)
         self.model_list = QListWidget()
         self.model_list.setMinimumHeight(140)
-        self.model_list.itemClicked.connect(lambda item: self.select_model(item, from_user=True))
+        self.model_list.currentItemChanged.connect(lambda item, _: self.select_model(item, from_user=True))
+        self.model_list.itemClicked.connect(
+            lambda item: self.monitor.preview_current_model(item.data(Qt.ItemDataRole.UserRole))
+        )
         nav_layout.addWidget(self.model_list)
 
         infer_form = QFormLayout()
@@ -115,35 +119,39 @@ class AppShell(QMainWindow):
         self._apply_inference_options()
         self.goto("home")
 
-    def refresh_models(self):
+    def refresh_models(self, *, trained_path: str | None = None):
         current = self.model_list.currentItem()
-        current_label = current.text() if current else ""
-        self.model_list.clear()
+        selected = trained_path or (current.data(Qt.ItemDataRole.UserRole)["path"] if current else None)
         models = list_models()
-        chosen = 0
-        for index, model in enumerate(models):
-            item = QListWidgetItem(model["label"])
-            item.setData(Qt.ItemDataRole.UserRole, model)
-            item.setToolTip(model["path"])
-            self.model_list.addItem(item)
-            if model["label"] == current_label or (not current_label and model["kind"] == "occupancy"):
-                chosen = index
-        if not current_label:
-            chosen = next((i for i, model in enumerate(models) if model.get("preferred")), chosen)
-        if self.model_list.count():
+        if not models:
+            self.model_list.clear()
+            return
+        preferred = next((i for i, m in enumerate(models) if m.get("preferred")), None)
+        if preferred is None:
+            preferred = next((i for i, m in enumerate(models) if m["kind"] == "occupancy"), 0)
+        chosen = next((i for i, m in enumerate(models) if m["path"] == selected), preferred)
+        with QSignalBlocker(self.model_list):
+            self.model_list.clear()
+            for model in models:
+                item = QListWidgetItem(model["label"])
+                item.setData(Qt.ItemDataRole.UserRole, model)
+                item.setToolTip(model["path"])
+                self.model_list.addItem(item)
             self.model_list.setCurrentRow(chosen)
-            self.select_model(self.model_list.item(chosen))
+        self.select_model(self.model_list.item(chosen), from_user=trained_path is not None)
 
-    def select_model(self, item: QListWidgetItem, *, from_user: bool = False):
+    def select_model(self, item: QListWidgetItem | None, *, from_user: bool = False):
+        if item is None:
+            return
         model = item.data(Qt.ItemDataRole.UserRole)
-        DETECTOR.use(model["kind"], model["path"], model["label"])
+        changed = (model["kind"], model["path"]) != (DETECTOR.kind, DETECTOR.path)
+        if changed:
+            DETECTOR.use(model["kind"], model["path"], model["label"])
         occupancy = model["kind"] == "occupancy"
-        if from_user:
-            self.monitor.on_model_selected(model)
+        if from_user or changed:
+            self.monitor.on_model_selected(model, preview=from_user)
         if occupancy:
-            self.status.showMessage(
-                f"선택: {model['label']} · 확정 전 이 모델로 주차칸 계속 탐색 / 확정 후 차량 YOLO 점유"
-            )
+            self.status.showMessage(f"주차칸 모델 선택 · {model['label']}")
         elif model["kind"] == "cnn":
             self.status.showMessage("CNN은 지원 예정. 지금은 차량 YOLO만 사용합니다.")
         else:
@@ -151,6 +159,7 @@ class AppShell(QMainWindow):
 
     def _apply_inference_options(self, *_args):
         DETECTOR.set_inference(conf=float(self.conf_box.value()))
+        self.monitor.update_live_inference()
 
     def _set_status(self, msg: str):
         self.status.showMessage(msg)

@@ -1,0 +1,14 @@
+{
+  "rank": 1,
+  "architecture": "YOLO11n-Seg",
+  "task": "segment",
+  "original_path": "models/yolo_spaces/yolo_m1-pro_12.pt",
+  "sha256": "1365332901d4e0ea091ece192c7dec25c4db89c9367703ff9b50488adb17c47a",
+  "inference_imgsz": 640,
+  "tiled": false,
+  "selected_stage": "raw",
+  "snap_lines": false,
+  "domain_macro_f1": 0.9163673802196646,
+  "matched_iou": 0.8615478601486466,
+  "comparison": "models/parking_model_comparison.json"
+}

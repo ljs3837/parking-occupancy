@@ -1,0 +1,5 @@
+YOLO pose (yolo11s-pose.pt)
+labels: four keypoints per parking space
+training_args: outputs/train/full_pose_seg/runs/yolo11s_pose/args.yaml
+file: 2.pt
+original_checkpoint: outputs/train/full_pose_seg/runs/yolo11s_pose/weights/best.pt

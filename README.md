@@ -55,3 +55,22 @@ python -m pip list
 ## 주차 칸 탐지 실험
 
 YOLO11s 학습·비교·적용 방법은 [실험 문서](docs/parking-line-experiments.md)를 참고하세요.
+
+## CARLA 주차장 CCTV 4대
+
+CARLA 0.9.16의 `Town04_Opt` 주차장을 네 모서리에서 동시에 촬영합니다. 카메라 높이는 9m, 수평 화각은 75°입니다. 위치와 시선 방향은 미터 단위로 바꿀 수 있습니다. [카메라 설정](configs/carla_town04_cctv.json) · [주차면 중심 좌표 출처](https://github.com/qintonguav/e2e-parking-carla/blob/master/data_generation/parking_position.py)
+
+Windows PowerShell에서 프로젝트 폴더를 열고 실행합니다. CARLA Python 패키지를 처음 사용할 때는 `.\.venv\Scripts\python.exe -m pip install carla==0.9.16`으로 설치합니다. 서버의 기본 설치 위치는 `%LOCALAPPDATA%\CARLA\0.9.16`입니다. [공식 Windows 서버 다운로드](https://github.com/carla-simulator/carla/releases/tag/0.9.16)
+
+```powershell
+Start-Process "$env:LOCALAPPDATA\CARLA\0.9.16\CarlaUE4.exe" -ArgumentList '-RenderOffScreen' -WindowStyle Hidden
+.\.venv\Scripts\python.exe src\main.py --carla-live
+```
+
+서버가 이미 실행 중이면 두 번째 명령만 실행합니다. 일반 실행으로 앱을 열었을 때는 **관제 → CARLA 라이브 연결**을 누릅니다. CAM01~CAM04는 같은 시뮬레이션 프레임을 표시합니다. 차량 5대는 60초 동안 주차·출차하고 다음 60초 동안 경로를 되짚습니다.
+
+**인식 표시**를 켜고 주차면 모델을 선택하면 주차면 윤곽을 볼 수 있습니다. **차량 인식**을 켜면 차량 박스와 대수도 함께 표시됩니다. 차량만 보려면 모델 목록에서 **YOLOv8n 차량만**을 선택합니다.
+
+녹화하려면 앱에서 라이브 연결을 해제한 뒤 `.\.venv\Scripts\python.exe scripts\record_carla_cctv.py`를 실행합니다. 기본 녹화는 1280×720, 15fps, 10초입니다. 녹화본은 관제에서 카메라 화면을 선택한 다음 오른쪽 영상 목록에서 개별 파일을 눌러 엽니다. 녹화 길이와 프레임률은 `--seconds`와 `--fps`, 서버 주소는 `--host`와 `--port`, 카메라 설정 파일은 `--config`로 지정합니다.
+
+차량 5대의 입차·주차·후진 출차를 촬영하려면 `.\.venv\Scripts\python.exe scripts\record_carla_cctv.py --parking-traffic`를 실행합니다. 기본 60초 동안 같은 프레임으로 촬영한 카메라별 MP4와 4분할 영상 `CCTV_4view.mp4`가 `data/observe/carla`의 새 녹화 폴더에 저장됩니다. `session.json`에는 각 차량의 주차 및 출차 시각이 기록됩니다.
