@@ -32,6 +32,7 @@ Thumbs.db
 
 .cursor/
 .cursorrules
+CLAUDE.md
 
 # Downloadable pretrained initialization, not the fine-tuned result
 /yolo11s-seg.pt

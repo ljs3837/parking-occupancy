@@ -11,7 +11,7 @@ import numpy as np
 
 from parking.app.paths import ROOT
 from parking.common.device import yolo_device
-from parking.perception.lines import straightened_outline
+from parking.perception.lines import refine_spaces, straightened_outline
 from parking.perception.tiling import tiled_candidates
 
 MODELS_DIR = ROOT / "models"
@@ -31,6 +31,30 @@ COLORS = {
     "truck": (220, 200, 0),
 }
 VEHICLE_WEIGHTS = "yolov8n.pt"
+# 차량 탐지 임계값. 관제 좌측 임계값(주차칸 모델용)과 분리한다.
+VEHICLE_CONF = 0.35
+SPACE_CONF = 0.375
+
+
+def load_space_inference(model_path: str | Path) -> dict:
+    """모델 옆 JSON에 기록된 추론 설정(입력 크기·타일·사각형 근사)을 읽는다. 없으면 기본값."""
+    options = {"imgsz": 640, "tiled": False, "stage": "raw", "snap_lines": False, "quad_fit": "conservative"}
+    meta_path = Path(model_path).with_suffix(".json")
+    if not meta_path.is_file():
+        return options
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return options
+    stage = str(meta.get("selected_stage") or "raw")
+    options.update(
+        imgsz=int(meta.get("inference_imgsz") or 640),
+        tiled=bool(meta.get("tiled", False)),
+        stage=stage if stage in {"raw", "quad_only", "refined"} else "raw",
+        snap_lines=bool(meta.get("snap_lines", stage == "refined")),
+        quad_fit=str(meta.get("quad_fit") or "conservative"),
+    )
+    return options
 
 
 def list_models() -> list[dict]:
@@ -85,8 +109,9 @@ class LiveDetector:
         self.path = VEHICLE_WEIGHTS
         self.label = "YOLOv8n 차량만"
         self._lock = threading.Lock()
-        # 관제 좌측에서 고른 표시 임계값. 학습 설정이 아니라 추론 필터다.
-        self._inference = {"conf": 0.375}
+        # 관제 좌측에서 고른 주차칸 모델 임계값. 학습 설정이 아니라 추론 필터다.
+        self._inference = {"conf": SPACE_CONF}
+        self._space_options = load_space_inference(self.path)
 
     def use(self, kind: str, path: str, label: str):
         with self._lock:
@@ -96,6 +121,7 @@ class LiveDetector:
             self._space_model = None
             self._vehicle_model = None
             self._ready = False
+            self._space_options = load_space_inference(path)
 
     def set_inference(self, *, conf: float | None = None) -> None:
         """관제 좌측 임계값을 다음 추론부터 바로 반영한다."""
@@ -144,15 +170,10 @@ class LiveDetector:
             self._ensure_vehicle_unlocked()
             if self._vehicle_model is None:
                 return []
-            return self._yolo_boxes(
-                frame_bgr,
-                self._vehicle_model,
-                "coco",
-                conf=float(self._inference.get("conf", 0.375)),
-            )
+            return self._yolo_boxes(frame_bgr, self._vehicle_model, "coco", conf=VEHICLE_CONF)
 
     def predict_spaces(self, frame_bgr: np.ndarray) -> list[dict]:
-        """선택된 주차칸 모델만 추론한다. 차량 모델은 돌리지 않는다."""
+        """선택된 주차칸 모델만 추론한다. 모델 옆 JSON의 추론 설정을 그대로 적용한다."""
         with self._lock:
             if self.kind != "occupancy":
                 return []
@@ -160,16 +181,22 @@ class LiveDetector:
 
             if self._space_model is None:
                 self._space_model = YOLO(self.path)
-            return self._yolo_boxes(
+            options = self._space_options
+            boxes = self.predict_space_candidates(
                 frame_bgr,
                 self._space_model,
-                "occupancy",
-                imgsz=640,
-                conf=float(self._inference.get("conf", 0.375)),
+                imgsz=options["imgsz"],
+                tiled=options["tiled"],
+                conf=float(self._inference.get("conf", SPACE_CONF)),
+            )
+            if options["stage"] == "raw":
+                return boxes
+            return refine_spaces(
+                frame_bgr, boxes, snap_lines=options["snap_lines"], quad_fit=options["quad_fit"]
             )
 
-    def predict_space_candidates(self, frame_bgr, model, *, imgsz=640, tiled=False):
-        predict = lambda image: self._yolo_boxes(image, model, "occupancy", imgsz=imgsz)
+    def predict_space_candidates(self, frame_bgr, model, *, imgsz=640, tiled=False, conf=None):
+        predict = lambda image: self._yolo_boxes(image, model, "occupancy", imgsz=imgsz, conf=conf)
         return tiled_candidates(frame_bgr, predict) if tiled else predict(frame_bgr)
 
     def _yolo_boxes(
@@ -182,7 +209,7 @@ class LiveDetector:
         conf: float | None = None,
     ) -> list[dict]:
         if conf is None:
-            conf = 0.375 if kind == "occupancy" else 0.35
+            conf = SPACE_CONF if kind == "occupancy" else VEHICLE_CONF
         result = model.predict(
             frame_bgr,
             verbose=False,
