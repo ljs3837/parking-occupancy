@@ -100,6 +100,7 @@ _MAC_PLAIN_KEYS = {
     0x02: "draw",
     0x09: "select",
     0x0E: "status",
+    0x0F: "remove_vertex",
     0x12: "empty",
     0x13: "occupied",
     0x14: "unknown",
@@ -111,6 +112,7 @@ _QT_PLAIN_KEYS = {
     Qt.Key.Key_D: "draw",
     Qt.Key.Key_V: "select",
     Qt.Key.Key_E: "status",
+    Qt.Key.Key_R: "remove_vertex",
     Qt.Key.Key_1: "empty",
     Qt.Key.Key_2: "occupied",
     Qt.Key.Key_3: "unknown",
@@ -208,6 +210,10 @@ class AnnotatorPage(QWidget):
         self.fs_model.directoryLoaded.connect(self._schedule_fit_tree_column)
         side_layout.addWidget(self.file_tree, 1)
         side_layout.addWidget(QLabel("폴리곤"))
+        self.vertex_label = QLabel()
+        self.vertex_label.setWordWrap(True)
+        self.vertex_label.setStyleSheet("color:#ffd60a;font-weight:600;padding:2px 0;")
+        side_layout.addWidget(self.vertex_label)
         self.poly_list = QListWidget()
         self.poly_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._updating_poly_list = False
@@ -219,7 +225,9 @@ class AnnotatorPage(QWidget):
             "E 로 상태 전환 · 주차칸은 꼭짓점 4개 클릭 시 자동 확정 · "
             "Space: 꼭짓점 3개 이상에서 수동 확정 · "
             "그리기 중 Ctrl을 누르면 가까운 꼭짓점에 붙음 · "
-            "Backspace: 마지막 점 취소 · Esc: 전체 취소"
+            "Backspace: 마지막 점 취소 · Esc: 전체 취소 · "
+            "선택/이동(V)에서 꼭짓점 클릭 → 노란 점으로 표시, R: 그 꼭짓점 삭제 후 다음 꼭짓점 선택 · "
+            "선택/이동 중 Ctrl을 누른 채 끌면 다른 칸의 가까운 꼭짓점에 붙음"
         )
         hint.setWordWrap(True)
         side_layout.addWidget(hint)
@@ -250,6 +258,7 @@ class AnnotatorPage(QWidget):
             QShortcut(QKeySequence("D"), self, activated=lambda: self.mode_box.setCurrentIndex(0))
             QShortcut(QKeySequence("V"), self, activated=lambda: self.mode_box.setCurrentIndex(1))
             QShortcut(QKeySequence("E"), self, activated=lambda: self.mode_box.setCurrentIndex(2))
+            QShortcut(QKeySequence("R"), self, activated=self._delete_selected_vertex)
             QShortcut(QKeySequence("1"), self, activated=lambda: self._use_status("empty"))
             QShortcut(QKeySequence("2"), self, activated=lambda: self._use_status("occupied"))
             QShortcut(QKeySequence("3"), self, activated=lambda: self._use_status("unknown"))
@@ -316,6 +325,8 @@ class AnnotatorPage(QWidget):
             self.mode_box.setCurrentIndex(2)
         elif action == "cancel":
             self._cancel_draft()
+        elif action == "remove_vertex":
+            self._delete_selected_vertex()
         else:
             self._use_status(action)
 
@@ -530,6 +541,15 @@ class AnnotatorPage(QWidget):
         self.canvas.delete_selected()
         self.status_message.emit("색인 삭제")
 
+    def _delete_selected_vertex(self):
+        result = self.canvas.delete_selected_vertex()
+        if result == "none":
+            self.status_message.emit("선택된 꼭짓점이 없습니다 · 선택/이동(V)에서 꼭짓점을 클릭하세요")
+        elif result == "too_few":
+            self.status_message.emit("꼭짓점이 3개뿐이라 지울 수 없습니다 · 폴리곤째 지우려면 Delete")
+        else:
+            self.status_message.emit("꼭짓점 삭제 · Ctrl+Z로 복구")
+
     def _delete_selected_file(self):
         index = self.file_tree.currentIndex()
         if not index.isValid():
@@ -685,20 +705,36 @@ class AnnotatorPage(QWidget):
         if index.isValid():
             self.fs_model.dataChanged.emit(index, index, [Qt.ItemDataRole.ForegroundRole])
 
+    def _polygon_title(self, index: int, polygon: dict) -> str:
+        state = "occlusion" if polygon.get("label") == "occlusion" or "occlusion" in polygon.get("tags", []) else occupancy_of(polygon["tags"])
+        state_name = {"empty": "차 없음", "occupied": "차 있음", "unknown": "미정", "occlusion": "가림"}.get(state, state)
+        source = polygon.get("source_name")
+        title = f"{state_name}/{source}" if source else state_name
+        return f"#{index + 1}  {title}  ({len(polygon['points'])}개 꼭짓점)"
+
     def _refresh_inspector(self):
         self._updating_poly_list = True
         self.poly_list.clear()
         for index, polygon in enumerate(self.canvas.polygons):
-            state = "occlusion" if polygon.get("label") == "occlusion" or "occlusion" in polygon.get("tags", []) else occupancy_of(polygon["tags"])
-            state_name = {"empty": "차 없음", "occupied": "차 있음", "unknown": "미정", "occlusion": "가림"}.get(state, state)
-            source = polygon.get("source_name")
-            title = f"{state_name}/{source}" if source else state_name
-            item = QListWidgetItem(f"#{index + 1}  {title}  ({len(polygon['points'])}개 꼭짓점)")
+            item = QListWidgetItem(self._polygon_title(index, polygon))
             item.setData(Qt.ItemDataRole.UserRole, polygon["id"])
             self.poly_list.addItem(item)
             if polygon["id"] in self.canvas.selected_ids or polygon["id"] == self.canvas.selected_id:
                 item.setSelected(True)
         self._updating_poly_list = False
+        self._update_vertex_label()
+
+    def _update_vertex_label(self):
+        """R 삭제 대상인 꼭짓점 1개를 라벨에 표시한다."""
+        index = self.canvas.selected_vertex_index()
+        number = self.canvas.primary_number()
+        if index is None or number is None:
+            self.vertex_label.setText("선택 꼭짓점: 없음")
+            return
+        total = len(self.canvas.selected()["points"])
+        self.vertex_label.setText(
+            f"선택 꼭짓점: 폴리곤 #{number}의 {index + 1}/{total}번 · R로 삭제"
+        )
 
     def _on_poly_selection(self):
         if self._updating_poly_list:
@@ -708,6 +744,7 @@ class AnnotatorPage(QWidget):
         self.canvas.selected_id = ids[-1] if ids else None
         if len(ids) > 1:
             self.canvas.apply_assign()
+        self._update_vertex_label()
         self.canvas.update()
 
     def _copy(self):
