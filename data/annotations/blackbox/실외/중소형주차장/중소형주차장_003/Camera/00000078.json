@@ -1,0 +1,42 @@
+{
+  "filepath": "blackbox/실외/중소형주차장/중소형주차장_003/Camera/00000078.jpg",
+  "tags": [],
+  "_media_type": "image",
+  "parking_spaces": {
+    "_cls": "Polylines",
+    "polylines": [
+      {
+        "_cls": "Polyline",
+        "id": "p_a2738000",
+        "attributes": {},
+        "tags": [],
+        "label": "parking_space",
+        "points": [
+          [
+            [
+              0.7866771708683474,
+              0.6420012449424214
+            ],
+            [
+              0.6827293417366948,
+              0.6575630252100839
+            ],
+            [
+              0.7833946078431373,
+              0.6750700280112045
+            ],
+            [
+              0.8917191876750701,
+              0.6478369125427949
+            ]
+          ]
+        ],
+        "index": 1,
+        "closed": true,
+        "filled": true,
+        "occupancy_status": "not occupied",
+        "space_id": 1
+      }
+    ]
+  }
+}
