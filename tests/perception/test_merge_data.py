@@ -72,6 +72,30 @@ class MergeDataTests(unittest.TestCase):
         self.assertIn('cctv_image/cam/a.jpg',train)
         self.assertEqual(len(train),len(set(train)))
 
+    def test_camera_folders_are_sampled_for_training_only(self):
+        rows=[('train',{'rel':f'cctv_image/CNR_EXT_by_camera/camera1/{i:03d}.jpg'}) for i in range(100)]
+        rows+=[('train',{'rel':f'cctv_image/ndis_park_camera/c1/{i}.jpg'}) for i in range(12)]
+        rows+=[('train',{'rel':f'rois_gopro/cy/GOPR{i:04d}.JPG'}) for i in range(60)]
+        rows+=[('val',{'rel':'cctv/a/b.jpg'})]
+        kept,dropped=prepare.limit_camera_repeats(rows,limit=40)
+        rels=[s['rel'] for _,s in kept]
+        self.assertEqual(dropped,60)
+        self.assertEqual(sum(r.startswith('cctv_image/CNR_EXT_by_camera/camera1/') for r in rels),40)
+        self.assertEqual(sum(r.startswith('cctv_image/ndis_park_camera/c1/') for r in rels),12)
+        self.assertEqual(sum(r.startswith('rois_gopro/') for r in rels),60)
+        self.assertIn('cctv/a/b.jpg',rels)
+        again,_=prepare.limit_camera_repeats(list(reversed(rows)),limit=40)
+        self.assertEqual(set(rels),{s['rel'] for _,s in again})
+
+    def test_low_quality_copy_is_deterministic_and_training_sized(self):
+        from parking.training.degrade import degrade_cctv
+        rng=np.random.default_rng(0)
+        image=rng.integers(0,255,(750,1000,3),dtype=np.uint8)
+        a=degrade_cctv(image,seed=3)
+        self.assertEqual(a.shape,(480,640,3))
+        np.testing.assert_array_equal(a,degrade_cctv(image,seed=3))
+        self.assertEqual(degrade_cctv(np.zeros((360,640,3),np.uint8),seed=1).shape,(360,640,3))
+
     def test_augmentation_preserves_validation_and_output_guard(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);run_root=root/'runs';samples=[]
@@ -89,10 +113,13 @@ class MergeDataTests(unittest.TestCase):
                 train_sources={p.stem.split('_')[0] for p in (output/'images/train').glob('*')}
                 val_sources={p.stem.split('_')[0] for p in (output/'images/val').glob('*')}
                 self.assertFalse(train_sources&val_sources)
-                augmented=list((output/'labels/train').glob('*_occluded.txt'))
+                augmented=list((output/'labels/train').glob('*_occluded.txt'))+list((output/'labels/train').glob('*_lowq.txt'))
                 self.assertTrue(augmented)
+                # 학습 원본마다 저화질 사본 한 장, 검증에는 증강 사본이 없다.
+                self.assertEqual(len(list((output/'images/train').glob('*_lowq.jpg'))),1)
+                self.assertFalse(list((output/'images/val').glob('*_lowq*')))
                 for label in augmented:
-                    base=label.with_name(label.name.replace('_occluded',''))
+                    base=label.with_name(label.name.replace('_occluded','').replace('_lowq',''))
                     self.assertEqual(label.read_bytes(),base.read_bytes())
                 with self.assertRaises(ValueError):
                     prepare.build_yolo_dataset(lambda _:None,samples=samples,output_dir=root,val_rels=[])

@@ -57,8 +57,13 @@ class NegativeSampleTests(unittest.TestCase):
                 train_images = list((output / "images/train").glob("*"))
                 train_labels = list((output / "labels/train").glob("*.txt"))
                 self.assertCountEqual([p.stem for p in train_images], [p.stem for p in train_labels])
-                background_labels = [p for p in train_labels if not p.read_bytes()]
+                background_labels = [p for p in train_labels if not p.read_bytes() and not p.stem.endswith("_lowq")]
                 self.assertEqual(len(background_labels), 1)
+                # 배경 사진의 저화질 사본도 빈 라벨이다.
+                low_quality = [p for p in train_labels if p.stem.endswith("_lowq")]
+                self.assertTrue(low_quality)
+                self.assertIn(background_labels[0].stem + "_lowq", [p.stem for p in low_quality])
+                self.assertFalse((output / "labels/train" / f"{background_labels[0].stem}_lowq.txt").read_bytes())
                 background_stem = background_labels[0].stem
                 background_copy = next(image for image in train_images if image.stem == background_stem)
                 self.assertEqual(background_copy.read_bytes(), (self.data / self.background).read_bytes())

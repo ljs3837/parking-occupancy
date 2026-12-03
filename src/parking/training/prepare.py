@@ -15,6 +15,7 @@ from pathlib import Path
 from parking.app.annotator.io import flat_points, iter_annotation_sources, polygons_from_annotation
 from parking.app.paths import DATA_DIR, IMAGE_EXTS, ROOT
 from parking.common.metapklot import CNR_IMAGE_DIRS, CNR_SOURCE, cnr_image_location, read_spot_index, spots_directory
+from parking.training.degrade import degrade_cctv
 from parking.training.occlusion import occlude_slots
 
 RUNS_DIR = ROOT / "outputs" / "train"
@@ -55,6 +56,11 @@ GOPRO_BLOCK = 10
 # 검증 사진과 번호가 이만큼 가까운 GoPro 사진은 학습에서도 뺀다(묶음 경계의 같은 장소 방지).
 GOPRO_BUFFER = 2
 _GOPRO_NUMBER = re.compile(r"GOPR(\d+)", re.IGNORECASE)
+# 칸 좌표 하나를 모든 사진이 같이 쓰는 카메라 폴더(cctv_image/<세트>/<카메라>/)는 사진이 수백 장씩
+# 같은 장면이라, 학습에는 폴더당 이만큼만 무작위로 뽑아 쓴다. 사진 파일은 지우지 않는다.
+CAMERA_SAMPLE_LIMIT = 40
+# 실험끼리 점수를 비교할 수 있도록 뽑는 사진을 고정한다.
+CAMERA_SAMPLE_SEED = 42
 
 
 def _gopro_number(rel: str) -> int | None:
@@ -113,6 +119,38 @@ def load_val_split(log) -> set[str]:
     )
     log(f"[데이터] 검증 목록 새로 만듦 → {VAL_SPLIT_PATH.relative_to(ROOT)} ({len(val)}장)")
     return set(val)
+
+
+def _camera_folder(rel: str) -> str | None:
+    parts = rel.split("/")
+    if parts[0] == "cctv_image" and len(parts) >= 4:
+        return "/".join(parts[:-1])
+    return None
+
+
+def limit_camera_repeats(
+    rows: list[tuple[str, dict]], limit: int = CAMERA_SAMPLE_LIMIT, seed: int = CAMERA_SAMPLE_SEED
+) -> tuple[list[tuple[str, dict]], int]:
+    """학습 행에서 같은 카메라 폴더 사진을 폴더당 limit장만 남긴다. 검증 행은 건드리지 않는다."""
+    by_camera: dict[str, list[str]] = defaultdict(list)
+    for split, sample in rows:
+        folder = _camera_folder(str(sample.get("rel") or ""))
+        if split == "train" and folder is not None:
+            by_camera[folder].append(sample["rel"])
+    keep: set[str] = set()
+    for folder, rels in by_camera.items():
+        rels = sorted(rels)
+        if len(rels) > limit:
+            rels = random.Random(f"{seed}:{folder}").sample(rels, limit)
+        keep.update(rels)
+    kept = []
+    dropped = 0
+    for split, sample in rows:
+        if split == "train" and _camera_folder(str(sample.get("rel") or "")) is not None and sample["rel"] not in keep:
+            dropped += 1
+            continue
+        kept.append((split, sample))
+    return kept, dropped
 
 
 def _split_rows(samples: list[dict], val_rels: set[str]) -> tuple[list[tuple[str, dict]], dict[str, int]]:
@@ -598,6 +636,17 @@ def _detect_label(points: list) -> str | None:
     return f"0 {(x1 + x2) / 2:.6f} {(y1 + y2) / 2:.6f} {width:.6f} {height:.6f}"
 
 
+def _write_train_copy(data_dir: Path, stem: str, suffix: str, image, label_text: str) -> None:
+    import cv2
+
+    path = data_dir / "images" / "train" / f"{stem}_{suffix}.jpg"
+    ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 95])
+    if not ok:
+        raise RuntimeError(f"Could not encode {path}")
+    encoded.tofile(str(path))
+    (data_dir / "labels" / "train" / f"{stem}_{suffix}.txt").write_text(label_text, encoding="utf-8")
+
+
 def build_yolo_dataset(
     log, *, samples=None, output_dir=None, folders=None, task="segment", val_rels=None
 ) -> Path:
@@ -647,9 +696,16 @@ def build_yolo_dataset(
             "검증(테스트) 사진이 없습니다. cctv 또는 rois_gopro 폴더를 선택하거나 "
             f"{VAL_SPLIT_PATH.relative_to(ROOT)} 를 지우고 다시 시작하세요."
         )
+    rows, n_camera_skipped = limit_camera_repeats(rows)
+    if n_camera_skipped:
+        log(
+            f"[데이터] 같은 카메라 반복 사진은 폴더당 {CAMERA_SAMPLE_LIMIT}장만 학습"
+            f" · 이번 학습에서 뺀 사진 {n_camera_skipped:,}장 (파일은 그대로)"
+        )
 
     n_img = 0
     n_occluded = 0
+    n_low_quality = 0
     n_negative = 0
     pose_counts = {"train": 0, "val": 0}
     for split, s in rows:
@@ -693,27 +749,26 @@ def build_yolo_dataset(
             "\n".join(lines) + ("\n" if lines else ""),
             encoding="utf-8",
         )
-        # Augment train only, after splitting: no augmented validation leakage.
-        if split == "train" and lines:
+        # 증강 사본은 분할 뒤 학습에만 만든다. 검증에 증강 사진이 섞이지 않는다.
+        if split == "train":
             import cv2
             import numpy as np
 
+            label_text = "\n".join(lines) + ("\n" if lines else "")
             image = cv2.imdecode(np.fromfile(str(src), dtype=np.uint8), cv2.IMREAD_COLOR)
             if image is not None:
-                augmented, changed = occlude_slots(image, s["polygons"], seed=42 + n_img)
-                if changed:
-                    augmented_path = dst_img.with_name(f"{stem}_occluded.jpg")
-                    ok, encoded = cv2.imencode(".jpg", augmented)
-                    if not ok:
-                        raise RuntimeError(f"Could not encode {augmented_path}")
-                    encoded.tofile(str(augmented_path))
-                    (data_dir / "labels" / split / f"{stem}_occluded.txt").write_text(
-                        "\n".join(lines) + "\n", encoding="utf-8"
-                    )
-                    n_occluded += 1
+                if lines:
+                    augmented, changed = occlude_slots(image, s["polygons"], seed=42 + n_img)
+                    if changed:
+                        _write_train_copy(data_dir, stem, "occluded", augmented, label_text)
+                        n_occluded += 1
+                # 원본과 같은 칸 좌표로, 관제 영상 같은 저화질 사본을 한 장 더 학습한다(배경 사진 포함).
+                _write_train_copy(data_dir, stem, "lowq", degrade_cctv(image, seed=42 + n_img), label_text)
+                n_low_quality += 1
         n_img += 1
 
     log(f"[YOLO] synthetic partial occlusion: {n_occluded} train images; full labels retained")
+    log(f"[YOLO] 저화질(관제 영상 흉내) 사본 {n_low_quality}장 추가 · 원본과 같은 라벨")
     if n_negative:
         log(f"[YOLO] 배경(주차칸 없음) 사진 {n_negative}장을 빈 라벨로 학습에 포함")
     if task == "pose" and not all(pose_counts.values()):
