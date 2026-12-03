@@ -1,0 +1,9 @@
+{
+  "filepath": "CARLA_주차장24곳_CCTV_96장/ch/lot12_Town12_g075_cam04.png",
+  "tags": [],
+  "_media_type": "image",
+  "parking_spaces": {
+    "_cls": "Polylines",
+    "polylines": []
+  }
+}
