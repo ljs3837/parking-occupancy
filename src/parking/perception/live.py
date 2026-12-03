@@ -139,7 +139,8 @@ class LiveDetector:
             return
         from ultralytics import YOLO
 
-        self._vehicle_model = YOLO(VEHICLE_WEIGHTS)
+        weights = ROOT / VEHICLE_WEIGHTS
+        self._vehicle_model = YOLO(str(weights) if weights.is_file() else VEHICLE_WEIGHTS)
         self._ready = True
 
     def ensure(self) -> str:
@@ -150,14 +151,17 @@ class LiveDetector:
 
     def ensure_space_model(self) -> str:
         """레이아웃 확정용: 주차칸 모델을 필요할 때만 올린다."""
-        from ultralytics import YOLO
-
         with self._lock:
             if self.kind != "occupancy":
                 raise RuntimeError("주차칸 모델을 선택한 뒤 레이아웃을 확정하세요")
-            if self._space_model is None:
-                self._space_model = YOLO(self.path)
+            self._ensure_space_unlocked()
             return self.label
+
+    def _ensure_space_unlocked(self) -> None:
+        if self._space_model is None:
+            from ultralytics import YOLO
+
+            self._space_model = YOLO(self.path)
 
     def unload_space_model(self) -> None:
         """레이아웃 확정 후 주차칸 가중치를 내린다."""
@@ -166,34 +170,43 @@ class LiveDetector:
 
     def predict(self, frame_bgr: np.ndarray) -> list[dict]:
         """관제 루프: 차량만 탐지한다. 슬롯은 고정 레이아웃을 쓴다."""
-        with self._lock:
-            self._ensure_vehicle_unlocked()
-            if self._vehicle_model is None:
-                return []
-            return self._yolo_boxes(frame_bgr, self._vehicle_model, "coco", conf=VEHICLE_CONF)
+        return self.predict_views([frame_bgr], "coco")[0]
 
     def predict_spaces(self, frame_bgr: np.ndarray) -> list[dict]:
-        """선택된 주차칸 모델만 추론한다. 모델 옆 JSON의 추론 설정을 그대로 적용한다."""
-        with self._lock:
-            if self.kind != "occupancy":
-                return []
-            from ultralytics import YOLO
+        """선택된 주차칸 모델만 추론한다. 차량 모델은 돌리지 않는다."""
+        return self.predict_views([frame_bgr], "occupancy")[0]
 
-            if self._space_model is None:
-                self._space_model = YOLO(self.path)
+    def predict_views(self, frames: list[np.ndarray], kind: str) -> list[list[dict]]:
+        """같은 시각의 여러 카메라 영상을 한 모델로 추론하고 입력 순서대로 돌려준다."""
+        if not frames:
+            return []
+        with self._lock:
+            if kind == "coco":
+                self._ensure_vehicle_unlocked()
+                return self._yolo_batch(frames, self._vehicle_model, kind, conf=VEHICLE_CONF)
+            if kind != "occupancy":
+                raise ValueError(f"Unknown detection kind: {kind}")
+            if self.kind != "occupancy":
+                return [[] for _ in frames]
+
+            self._ensure_space_unlocked()
             options = self._space_options
-            boxes = self.predict_space_candidates(
-                frame_bgr,
-                self._space_model,
-                imgsz=options["imgsz"],
-                tiled=options["tiled"],
-                conf=float(self._inference.get("conf", SPACE_CONF)),
-            )
+            conf = self._inference["conf"]
+            if options["tiled"]:
+                detections = [
+                    self.predict_space_candidates(
+                        frame, self._space_model, imgsz=options["imgsz"], tiled=True, conf=conf
+                    )
+                    for frame in frames
+                ]
+            else:
+                detections = self._yolo_batch(frames, self._space_model, kind, imgsz=options["imgsz"], conf=conf)
             if options["stage"] == "raw":
-                return boxes
-            return refine_spaces(
-                frame_bgr, boxes, snap_lines=options["snap_lines"], quad_fit=options["quad_fit"]
-            )
+                return detections
+            return [
+                refine_spaces(frame, boxes, snap_lines=options["snap_lines"], quad_fit=options["quad_fit"])
+                for frame, boxes in zip(frames, detections, strict=True)
+            ]
 
     def predict_space_candidates(self, frame_bgr, model, *, imgsz=640, tiled=False, conf=None):
         predict = lambda image: self._yolo_boxes(image, model, "occupancy", imgsz=imgsz, conf=conf)
@@ -208,15 +221,24 @@ class LiveDetector:
         imgsz=640,
         conf: float | None = None,
     ) -> list[dict]:
+        return self._yolo_batch([frame_bgr], model, kind, imgsz=imgsz, conf=conf)[0]
+
+    def _yolo_batch(self, frames, model, kind, *, imgsz=640, conf=None) -> list[list[dict]]:
         if conf is None:
             conf = SPACE_CONF if kind == "occupancy" else VEHICLE_CONF
-        result = model.predict(
-            frame_bgr,
+        results = model.predict(
+            frames[0] if len(frames) == 1 else frames,
             verbose=False,
             imgsz=imgsz,
             conf=float(conf),
             device=yolo_device(),
-        )[0]
+        )
+        if len(results) != len(frames):
+            raise RuntimeError(f"Expected {len(frames)} camera results, received {len(results)}")
+        return [self._decode_boxes(result, kind) for result in results]
+
+    @staticmethod
+    def _decode_boxes(result, kind: str) -> list[dict]:
         boxes = []
         names = result.names or {}
         obb = getattr(result, "obb", None)

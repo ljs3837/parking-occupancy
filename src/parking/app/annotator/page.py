@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -433,12 +434,12 @@ class AnnotatorPage(QWidget):
         self._update_folder_photo_count()
 
     def _count_images_in_folder(self, folder: Path) -> int:
-        if not folder.is_dir():
-            return 0
-        try:
-            return sum(1 for path in folder.iterdir() if path.is_file() and path.suffix.lower() in IMAGE_EXTS)
-        except OSError:
-            return 0
+        return sum(
+            1
+            for _, _, filenames in os.walk(folder)
+            for name in filenames
+            if os.path.splitext(name)[1].lower() in IMAGE_EXTS
+        )
 
     def _update_folder_photo_count(self, proxy_index=None):
         query = (self.search.text() or "").strip()

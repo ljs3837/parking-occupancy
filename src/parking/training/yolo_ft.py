@@ -10,6 +10,18 @@ from parking.common.device import device_label, gpu_file_slug, use_amp, yolo_dev
 from parking.training.prepare import MODELS_DIR, ROOT, build_yolo_dataset, list_data_folders, next_model_path
 
 OUT_DIR = MODELS_DIR / "yolo_spaces"
+SEGMENT_WEIGHTS = OUT_DIR / "1.pt"
+POSE_WEIGHTS = MODELS_DIR / "yolo_corners" / "2.pt"
+PRETRAINED_POSE = "yolo11s-pose.pt"
+
+
+def training_starters() -> tuple[str, str]:
+    # main retains the same Seg checkpoint under its original filename.
+    segment = SEGMENT_WEIGHTS if SEGMENT_WEIGHTS.is_file() else SEGMENT_WEIGHTS.with_name("yolo_m1-pro_12.pt")
+    pose = str(POSE_WEIGHTS) if POSE_WEIGHTS.is_file() else PRETRAINED_POSE
+    return str(segment), pose
+
+
 # 학습 증강 기본값 (기존 2차 테스트 실험값).
 TEST_ROUND_2_AUGMENTATION = {
     "degrees": 5.0,
@@ -185,7 +197,7 @@ def train_yolo(
     epochs: int = 5,
     batch: int = 4,
     imgsz: int = 640,
-    model_name: str = "yolo11n-seg.pt",
+    model_name: str | None = None,
     data_yaml: Path | None = None,
     folders: set[str] | None = None,
     augmentation_overrides: dict[str, float] | None = None,
@@ -197,7 +209,11 @@ def train_yolo(
     log(f"[YOLO] device={device_label()}  amp={amp}")
     from ultralytics import YOLO
 
+    if model_name is None:
+        model_name, _ = training_starters()
     local_weights = ROOT / model_name
+    if (Path(model_name).is_absolute() or local_weights in (SEGMENT_WEIGHTS, POSE_WEIGHTS)) and not local_weights.is_file():
+        raise FileNotFoundError(f"시작 모델 파일이 없습니다: {local_weights}")
     model = YOLO(str(local_weights) if local_weights.is_file() else model_name)
     task = model.task
     augmentation = dict(TEST_ROUND_2_AUGMENTATION)
