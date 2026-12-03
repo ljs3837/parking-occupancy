@@ -1,0 +1,36 @@
+{
+  "scenario": "market",
+  "map": "Town05_Opt",
+  "ground_z": 0.1,
+  "horizontal_fov": 80,
+  "cameras": [
+    {"name": "CAM01", "location": [-38.5, -9.5, 14], "look_at": [-14, -41, 0.2]},
+    {"name": "CAM02", "location": [20.5, -9, 13.5], "look_at": [-6, -39, 0.2]},
+    {"name": "CAM03", "location": [20, -81, 14.5], "look_at": [-7, -50, 0.2]},
+    {"name": "CAM04", "location": [-40, -80.5, 14], "look_at": [-12, -51, 0.2]}
+  ],
+  "clusters": [
+    {"name": "Original west island, west face", "native_markings": true, "count": 10, "first_bay": [-28.8, -43.94], "yaw": 0, "spacing": 2.82, "length": 5.3},
+    {"name": "Original west island, east face", "native_markings": true, "count": 10, "first_bay": [-22.35, -18.56], "yaw": 180, "spacing": 2.82, "length": 5.3},
+    {"name": "Original middle island, west face", "native_markings": true, "count": 10, "first_bay": [-13.7, -43.94], "yaw": 0, "spacing": 2.82, "length": 5.3},
+    {"name": "Original middle island, east face", "native_markings": true, "count": 10, "first_bay": [-7.25, -18.56], "yaw": 180, "spacing": 2.82, "length": 5.3},
+    {"name": "Original east island, west face", "native_markings": true, "count": 10, "first_bay": [3.77, -43.94], "yaw": 0, "spacing": 2.82, "length": 5.3},
+    {"name": "Original east island, east face", "native_markings": true, "count": 10, "first_bay": [10.21, -18.56], "yaw": 180, "spacing": 2.82, "length": 5.3},
+    {"name": "Extension west island, west face", "count": 8, "first_bay": [-28.8, -73.2], "yaw": 0, "spacing": 2.8, "length": 5.2},
+    {"name": "Extension west island, east face", "count": 8, "first_bay": [-22.35, -53.6], "yaw": 180, "spacing": 2.8, "length": 5.2},
+    {"name": "Extension middle island, west face", "count": 8, "first_bay": [-13.7, -73.2], "yaw": 0, "spacing": 2.8, "length": 5.2},
+    {"name": "Extension middle island, east face", "count": 8, "first_bay": [-7.25, -53.6], "yaw": 180, "spacing": 2.8, "length": 5.2},
+    {"name": "Extension east island, west face", "count": 8, "first_bay": [3.77, -73.2], "yaw": 0, "spacing": 2.8, "length": 5.2},
+    {"name": "Extension east island, east face", "count": 8, "first_bay": [10.21, -53.6], "yaw": 180, "spacing": 2.8, "length": 5.2}
+  ],
+  "moving_bays": [
+    {"bay": 5, "side": 1, "approach": 6.5},
+    {"bay": 55, "side": -1, "approach": 8},
+    {"bay": 64, "side": 1, "approach": 5.5},
+    {"bay": 87, "side": -1, "approach": 8.5},
+    {"bay": 105, "side": -1, "approach": 6}
+  ],
+  "parked_bays": [60, 66, 70, 74, 77, 81, 86, 90, 93, 99, 102, 107],
+  "walkways": [],
+  "walker_paths": []
+}

@@ -55,6 +55,21 @@ class CarlaSourceTests(unittest.TestCase):
         world.spawn_actor.assert_not_called()
         world.apply_settings.assert_not_called()
 
+    def test_failed_start_releases_sensors_before_first_snapshot(self):
+        api, client = MagicMock(), MagicMock()
+        world = client.get_world.return_value
+        config = source.load_config(source.DEFAULT_CONFIG)
+        world.get_map.return_value.name = config["map"]
+        world.get_settings.return_value.synchronous_mode = False
+        sensor = Mock(id=123)
+        world.spawn_actor.side_effect = [sensor, RuntimeError("spawn failed")]
+        with self.assertRaisesRegex(RuntimeError, "spawn failed"):
+            with source.camera_rig(api, client, config, 15):
+                self.fail("unreachable")
+        api.command.DestroyActor.assert_called_once_with(123)
+        client.apply_batch_sync.assert_called_once_with([api.command.DestroyActor.return_value], False)
+        sensor.stop.assert_called_once()
+
     def test_consumer_can_stop_without_leaving_the_session_open(self):
         stop = Event()
         context = MagicMock()
@@ -78,3 +93,18 @@ class CarlaSourceTests(unittest.TestCase):
             self.assertEqual(sorted(p.stem for p in path.glob("*.mp4")), list(source.NAMES))
             manifest = json.loads((path / "session.json").read_text())
             self.assertEqual((manifest["first_frame"], manifest["last_frame"]), (20, 21))
+
+    def test_market_recorder_writes_only_four_named_cameras_and_their_shared_frame_range(self):
+        names = [f"대형시장주차장{i}.mp4" for i in range(1, 5)]
+        camera = Mock(version="0.9.16", traffic=SimpleNamespace(telemetry=[{"vehicle": 1}]))
+        width, height = source.SIZE
+        views = [np.full((height, width, 3), i * 50, dtype=np.uint8) for i in range(4)]
+        camera.read.side_effect = [(61, views), (62, views)]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(recorder, "ROOT", Path(tmp)):
+            path = recorder.record(camera, {"scenario": "market"}, 15, 2)
+            self.assertEqual({p.name for p in path.iterdir()}, {*names, "session.json"})
+            manifest = json.loads((path / "session.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["scenario"], "market")
+            self.assertEqual(manifest["videos"], dict(zip(source.NAMES, names)))
+            self.assertEqual((manifest["first_frame"], manifest["last_frame"]), (61, 62))
+            self.assertEqual(manifest["vehicles"], camera.traffic.telemetry)

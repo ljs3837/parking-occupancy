@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 import cv2
@@ -12,6 +13,7 @@ from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QImage, QPixmap
 from PyQt6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -80,16 +82,19 @@ def carla_recordings() -> list[list[Path]]:
         if session.name.startswith(".") or not session.is_dir():
             continue
         manifest = session / "session.json"
-        videos = [session / f"CAM{index:02d}.mp4" for index in range(1, 5)]
         try:
-            if not all(path.is_file() and path.stat().st_size for path in videos):
-                continue
             if manifest.is_file():
                 recorded_at = manifest.stat().st_mtime
             else:
                 # The recorder publishes a completed folder under its timestamp.
                 recorded_at = datetime.strptime(session.name, "%Y%m%d-%H%M%S-%f").timestamp()
-            sessions.append((recorded_at, session.name, videos))
+            first_cameras = [session / "CAM01.mp4", *sorted(session.glob("*주차장1.mp4"))]
+            for first in first_cameras:
+                prefix = first.stem[:-1]
+                videos = [session / f"{prefix}{index}.mp4" for index in range(1, 5)]
+                if all(path.is_file() and path.stat().st_size for path in videos):
+                    sessions.append((recorded_at, session.name, videos))
+                    break
         except (FileNotFoundError, ValueError):
             continue
     return [videos for _, _, videos in sorted(sessions, reverse=True)]
@@ -152,6 +157,37 @@ def capture_layout_from_video(video_path: str) -> tuple[str, Path, int]:
         rel = Path(video_path).name
     path = save_layout(stream_id, spaces, source_video=rel, confirmed=True)
     return stream_id, path, len(spaces)
+
+
+class AutoIdWorker(QThread):
+    completed = pyqtSignal(object, int, int)
+    failed = pyqtSignal(str)
+
+    def __init__(self, paths, parent=None):
+        super().__init__(parent)
+        self.paths = paths
+
+    def run(self):
+        from parking.perception.auto_ids import assign_ids
+        try:
+            images, layouts = [], []
+            for path in self.paths:
+                capture = cv2.VideoCapture(path)
+                try:
+                    ok, image = capture.read()
+                finally:
+                    capture.release()
+                if not ok:
+                    raise RuntimeError(f'영상을 읽을 수 없습니다 {path}')
+                _, spaces = load_layout_for_video(path, confirmed_only=True)
+                if not spaces:
+                    raise RuntimeError('각 화면에서 레이아웃 적용을 먼저 눌러 주차면을 확정하세요.')
+                images.append(image)
+                layouts.append(spaces)
+            updated, links, aligned = assign_ids(images, layouts)
+            self.completed.emit(updated, links, aligned)
+        except Exception as exc:
+            self.failed.emit(str(exc))
 
 
 class VideoWorker(QThread):
@@ -440,6 +476,10 @@ class MonitorPage(QWidget):
             "지금 화면의 주차칸을 이때만 저장합니다. 적용 전에는 레이아웃이 없습니다."
         )
         self.layout_btn.clicked.connect(self.confirm_layout)
+        self.auto_id_btn = QPushButton("자동 ID 부여")
+        self.auto_id_btn.setToolTip("현재 영상들의 확정 주차면을 영상 특징과 위치로 연결합니다. 추정 결과를 확인하세요.")
+        self.auto_id_btn.clicked.connect(self.auto_assign_ids)
+        bar.addWidget(self.auto_id_btn)
         bar.addWidget(apply_btn)
         bar.addWidget(self.play_btn)
         bar.addWidget(self.detect_box)
@@ -467,6 +507,12 @@ class MonitorPage(QWidget):
         refresh_btn = QPushButton("목록 새로고침")
         refresh_btn.clicked.connect(self.refresh_videos)
         side_layout.addWidget(refresh_btn)
+        self.live_scene = QComboBox()
+        self.live_scene.setAccessibleName("CARLA 주차장")
+        self.live_scene.addItem("기존 주차장 · Town04", "town04")
+        self.live_scene.addItem("도심 안뜰 · 혼합 주차면", "neighborhood")
+        self.live_scene.addItem("대형 시장 주차장", "market")
+        side_layout.addWidget(self.live_scene)
         self.live_btn = QPushButton("CARLA 라이브 연결")
         self.live_btn.clicked.connect(self._toggle_live)
         side_layout.addWidget(self.live_btn)
@@ -494,7 +540,7 @@ class MonitorPage(QWidget):
         side_layout.addWidget(name_btn)
         side_layout.addWidget(delete_btn)
         side_layout.addWidget(edit_btn)
-        self._file_controls = (self.count, apply_btn, self.layout_btn, self.space_list,
+        self._file_controls = (self.count, apply_btn, self.layout_btn, self.space_list, self.live_scene,
                                self.space_name, name_btn, delete_btn, edit_btn)
 
         splitter = QSplitter()
@@ -535,7 +581,7 @@ class MonitorPage(QWidget):
         self.live_btn.setText("CARLA 라이브 연결 해제")
         self.play_btn.setText("라이브 중지")
         self._playing = True
-        worker = CarlaLiveWorker(live_frames)
+        worker = CarlaLiveWorker(partial(live_frames, scene=self.live_scene.currentData()))
         self._live_worker = worker
         worker.configure(self.detect_box.isChecked(), DETECTOR, vehicles=self.vehicle_box.isChecked())
         worker.frame_ready.connect(self._show_live_frame)
@@ -808,6 +854,36 @@ class MonitorPage(QWidget):
                       vehicles=self.vehicle_box.isChecked())
         self.status_message.emit(f"CAM {tile.index + 1:02d} ← {item.text()}")
 
+    def auto_assign_ids(self):
+        if getattr(self, '_auto_id_worker', None) and self._auto_id_worker.isRunning():
+            return
+        paths = list(dict.fromkeys(tile.path for tile in self.tiles if tile.path))
+        if not paths:
+            self.status_message.emit('녹화 영상을 화면에 넣고 레이아웃을 적용하세요.')
+            return
+        self.auto_id_btn.setEnabled(False)
+        worker = AutoIdWorker(paths, self)
+        self._auto_id_worker = worker
+        worker.completed.connect(lambda layouts, links, aligned: self._save_auto_ids(paths, layouts, links, aligned))
+        worker.failed.connect(lambda message: QMessageBox.warning(self, '자동 ID 부여', message))
+        worker.finished.connect(lambda: self.auto_id_btn.setEnabled(True))
+        self.status_message.emit('자동 ID 연결 중 · 같은 주차장 영상인지 확인하세요')
+        worker.start()
+
+    def _save_auto_ids(self, paths, layouts, links, aligned):
+        try:
+            for path, spaces in zip(paths, layouts):
+                save_layout(stream_id_from_video(path), spaces, source_video=str(path), confirmed=True)
+            for tile in self.tiles:
+                if tile.path in paths and tile.worker:
+                    tile.worker.request_reload()
+            self._reload_space_list()
+            self._tile_states.clear()
+            self._tile_counts.clear()
+            QMessageBox.information(self, '자동 ID 부여', f'공통 ID 연결 {links}건 · 영상 정합 {aligned}쌍\n연결되지 않은 칸에는 개별 ID를 부여했습니다.\n다른 시점의 같은 칸이 맞는지 확인하고 클래스명에서 수정하세요.')
+        except Exception as exc:
+            QMessageBox.warning(self, '자동 ID 저장 실패', str(exc))
+
     def confirm_layout(self):
         if not self.tiles:
             return
@@ -867,6 +943,9 @@ class MonitorPage(QWidget):
         self.status_message.emit("일시정지")
 
     def stop_all(self):
+        worker = getattr(self, '_auto_id_worker', None)
+        if worker and worker.isRunning():
+            worker.wait()
         self.disconnect_carla_live()
         if self._live_worker:
             # Window shutdown must keep the thread alive until its sensors are released.

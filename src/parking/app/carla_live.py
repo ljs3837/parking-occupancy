@@ -7,11 +7,12 @@ from PyQt6.QtCore import QThread, pyqtSignal
 from parking.perception.live import LiveDetector, draw_detections
 
 
-def live_frames(stop_event):
+def live_frames(stop_event, *, scene="town04", neighborhood=False):
     # Offline surveillance and training also run on PCs without the CARLA client.
-    from parking.backend.video.carla import live_frames as open_frames
+    from parking.backend.video.carla import DEFAULT_CONFIG, LARGE_CONFIG, NEIGHBORHOOD_CONFIG, live_frames as open_frames
 
-    return open_frames(stop_event)
+    configs = {"town04": DEFAULT_CONFIG, "neighborhood": NEIGHBORHOOD_CONFIG, "market": LARGE_CONFIG}
+    return open_frames(stop_event, config_path=configs["neighborhood" if neighborhood else scene])
 
 
 class CarlaLiveWorker(QThread):
