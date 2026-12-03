@@ -1,0 +1,16 @@
+YOLO segment (yolo11n-seg.pt)
+labels: polygon parking_space (occupancy ignored)
+device: Apple GPU (MPS)
+epochs: 30
+batch: 16
+imgsz: 640
+patience: 10
+data: cctv, cctv_image, rois_gopro
+val_images: 73
+val_mask_mAP50: 0.6607
+val_mask_mAP50-95: 0.3708
+val_box_mAP50: 0.7261
+val_box_mAP50-95: 0.4576
+augmentation: degrees=5, perspective=0, scale=0.15, translate=0.03, mosaic=0
+file: yolo_m1-pro_17.pt
+source_run: /Users/taesoo/Projects/teamProject/parking-occupancy/models/_runs/yolo_m1-pro_17-2/weights/best.pt
