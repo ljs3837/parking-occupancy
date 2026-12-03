@@ -22,16 +22,20 @@ def _ui_font() -> QFont:
 
 
 def run() -> int:
-    live = "--carla-live" in sys.argv[1:]
-    app = QApplication([arg for arg in sys.argv if arg != "--carla-live"])
+    scene_flags = {"--carla-large": "market", "--carla-neighborhood": "neighborhood", "--carla-live": "town04"}
+    scene = next((name for flag, name in scene_flags.items() if flag in sys.argv[1:]), None)
+    app = QApplication([arg for arg in sys.argv if arg not in scene_flags])
     app.setStyle("Fusion")
     app.setApplicationName("Parking Occupancy")
     app.setFont(_ui_font())
 
     win = AppShell()
-    if live:
+    if scene:
         win.showMaximized()
         win.goto("monitor")
+        win.monitor.live_scene.setCurrentIndex(win.monitor.live_scene.findData(scene))
+        if scene != "town04":
+            win.monitor.detect_box.setChecked(False)
         QTimer.singleShot(0, win.monitor.connect_carla_live)
     else:
         win.show()

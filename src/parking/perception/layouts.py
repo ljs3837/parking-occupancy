@@ -17,6 +17,8 @@ def stream_id_from_video(path: str | Path) -> str:
         rel = path.resolve().relative_to(OBSERVE_DIR.resolve()).as_posix()
     except ValueError:
         rel = path.name
+    # A renamed CARLA camera still uses the layout saved under its recording ID.
+    rel = re.sub(r"^(carla/[^/]+/)[^/]*주차장([1-4])\.mp4$", r"\1CAM0\2.mp4", rel)
     stem = Path(rel).with_suffix("").as_posix()
     slug = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._-")
     return slug or "stream"
