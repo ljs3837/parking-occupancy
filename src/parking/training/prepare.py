@@ -8,6 +8,7 @@ import random
 import re
 import shutil
 import sys
+import unicodedata
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from pathlib import Path
@@ -508,7 +509,7 @@ def _load_negatives(skip_paths: set[str], folders: set[str] | None) -> list[dict
     for folder in sorted(DATA_DIR.iterdir()):
         if not folder.is_dir() or not _is_negative_folder(folder.name):
             continue
-        if folders is not None and folder.name not in folders:
+        if folders is not None and _nfc(folder.name) not in {_nfc(f) for f in folders}:
             continue
         for path in sorted(folder.rglob("*")):
             if path.suffix.lower() not in IMAGE_EXTS or not path.is_file() or str(path) in skip_paths:
@@ -528,22 +529,27 @@ def list_data_folders() -> list[str]:
     if not DATA_DIR.is_dir():
         return []
     return sorted(
-        path.name
+        _nfc(path.name)
         for path in DATA_DIR.iterdir()
-        if path.is_dir() and not path.name.startswith(".") and path.name not in SKIP_DATA_FOLDERS
+        if path.is_dir() and not path.name.startswith(".") and _nfc(path.name) not in SKIP_DATA_FOLDERS
     )
+
+
+def _nfc(text: str) -> str:
+    """macOS 파일 이름은 한글 자모가 분리된 NFD라 JSON(NFC) 경로와 문자열이 다르다. 비교 전에 맞춘다."""
+    return unicodedata.normalize("NFC", text)
 
 
 def _in_selected_folder(rel: str, folders: set[str] | None) -> bool:
     if folders is None:
         return True
     top = rel.split("/", 1)[0] if rel else ""
-    return top in folders
+    return _nfc(top) in {_nfc(folder) for folder in folders}
 
 
 def collect_samples(log, folders: set[str] | None = None) -> list[dict]:
     """folders가 None이면 data 아래 폴더를 전부 쓴다."""
-    allowed = None if folders is None else set(folders)
+    allowed = None if folders is None else {_nfc(folder) for folder in folders}
     local = []
     edited_cnr_images = set()
     for item in _load_local_annotations():
@@ -576,7 +582,7 @@ def collect_samples(log, folders: set[str] | None = None) -> list[dict]:
     samples = local + huggingface + kaggle + metapklot + backgrounds
     by_folder = defaultdict(list)
     for sample in samples:
-        by_folder[sample["rel"].partition("/")[0]].append(sample)
+        by_folder[_nfc(sample["rel"].partition("/")[0])].append(sample)
     selected = list_data_folders() if allowed is None else sorted(allowed)
     for folder in selected:
         items = by_folder[folder]
