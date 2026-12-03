@@ -60,7 +60,7 @@ YOLO11s 학습·비교·적용 방법은 [실험 문서](docs/parking-line-exper
 
 CARLA 0.9.16의 `Town04_Opt` 주차장을 네 모서리에서 동시에 촬영합니다. 카메라 높이는 9m, 수평 화각은 75°입니다. 위치와 시선 방향은 미터 단위로 바꿀 수 있습니다. [카메라 설정](configs/carla_town04_cctv.json) · [주차면 중심 좌표 출처](https://github.com/qintonguav/e2e-parking-carla/blob/master/data_generation/parking_position.py)
 
-동봉된 120초 녹화본은 CARLA 서버 없이 관제에서 재생할 수 있습니다. 각 화면을 선택해 영상 목록에서 CAM01~CAM04를 하나씩 지정한 뒤 재생을 누르세요. [카메라별 녹화본](data/observe/carla/20261202-213602-939944)
+동봉된 120초 녹화본은 CARLA 서버 없이 관제에서 재생할 수 있습니다. 관제 화면을 하나씩 선택해 같은 주차장의 1~4번 영상을 차례로 지정한 뒤 재생을 누르세요. [중앙주차장 1~4](data/observe/carla/20261202-213602-939944) · [도심안뜰주차장 1~4](data/observe/carla/20261203-102144-250700) · [대형시장주차장 1~4](data/observe/carla/20261203-152208-827576)
 
 Windows PowerShell에서 프로젝트 폴더를 열고 실행합니다. CARLA Python 패키지를 처음 사용할 때는 `.\.venv\Scripts\python.exe -m pip install carla==0.9.16`으로 설치합니다. 서버의 기본 설치 위치는 `%LOCALAPPDATA%\CARLA\0.9.16`입니다. [공식 Windows 서버 다운로드](https://github.com/carla-simulator/carla/releases/tag/0.9.16)
 
@@ -70,6 +70,14 @@ Start-Process "$env:LOCALAPPDATA\CARLA\0.9.16\CarlaUE4.exe" -ArgumentList '-Rend
 ```
 
 서버가 이미 실행 중이면 두 번째 명령만 실행합니다. 일반 실행으로 앱을 열었을 때는 **관제 → CARLA 라이브 연결**을 누릅니다. CAM01~CAM04는 같은 시뮬레이션 프레임을 표시합니다. 차량 5대는 60초 동안 주차·출차하고 다음 60초 동안 경로를 되짚습니다.
+
+두 번째 장면은 `Town10HD_Opt`의 도심 안뜰입니다. 관제의 주차장 목록에서 **도심 안뜰 · 혼합 주차면**을 선택해 라이브로 연결하거나, 서버가 실행 중일 때 `.\.venv\Scripts\python.exe src\main.py --carla-neighborhood`로 바로 여세요. 네 CCTV가 직각·사선·단독 주차면, 차량과 보행자를 동시에 보여 줍니다. 이 실행은 영상을 메모리에서만 표시합니다. [안뜰 카메라와 주차면 배치](configs/carla_neighborhood_cctv.json)
+
+Town05의 **대형 시장 주차장**은 기존 60면과 옆 포장 광장에 추가한 48면을 합쳐 총 108면입니다. 관제 목록에서 선택하거나 `.\.venv\Scripts\python.exe src\main.py --carla-large`로 라이브를 열 수 있습니다. 같은 장면을 120초간 녹화하려면 라이브를 해제하고 아래 명령을 실행하세요. 각 카메라의 영상은 촬영 시각 폴더에 `대형시장주차장1.mp4`부터 `대형시장주차장4.mp4`까지 저장됩니다. [시장 주차장 카메라 설정](configs/carla_large_cctv.json)
+
+```powershell
+.\.venv\Scripts\python.exe scripts\record_carla_cctv.py --config configs\carla_large_cctv.json --parking-traffic --seconds 120 --fps 15
+```
 
 **인식 표시**를 켜고 주차면 모델을 선택하면 주차면 윤곽을 볼 수 있습니다. **차량 인식**을 켜면 차량 박스와 대수도 함께 표시됩니다. 차량만 보려면 모델 목록에서 **YOLOv8n 차량만**을 선택합니다.
 

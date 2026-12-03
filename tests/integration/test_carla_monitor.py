@@ -68,6 +68,21 @@ class CarlaMonitorTests(unittest.TestCase):
         self.assertEqual(monitor.carla_recordings(), [videos])
         self.assertEqual(set(monitor.list_videos()), set(self.originals + videos))
 
+    def test_parking_lot_camera_names_keep_group_and_saved_layout(self):
+        original = self.record("20261202-213602-939944")
+        stream_id = layouts.stream_id_from_video(original[2])
+        spaces = [{"space_id": "A", "label": "parking_space", "points": [[0, 0], [20, 0], [20, 10]]}]
+        layouts.save_layout(stream_id, spaces)
+        named = [p.rename(p.with_name(f"중앙주차장{i}.mp4")) for i, p in enumerate(original, 1)]
+        mixed = self.record("20261203-102144-250700")
+        for i, path in enumerate(mixed, 1):
+            lot = "서쪽주차장" if i < 4 else "동쪽주차장"
+            path.rename(path.with_name(f"{lot}{i}.mp4"))
+
+        self.assertEqual(monitor.carla_recordings(), [named])
+        self.assertEqual(set(monitor.list_videos()), set(self.originals + named))
+        self.assertEqual(layouts.load_layout_for_video(named[2], confirmed_only=True), (stream_id, spaces))
+
     def select_video(self, page, path):
         label = path.relative_to(self.observe).as_posix()
         item, = page.video_list.findItems(label, Qt.MatchFlag.MatchExactly)
@@ -181,6 +196,25 @@ class CarlaMonitorTests(unittest.TestCase):
             self.wait_for(lambda: all(t.last_image is not None for t in page.tiles))
             page.hide()
             self.wait_for(closed.is_set)
+
+    def test_selected_scene_opens_its_config_for_all_four_live_tiles(self):
+        from parking.backend.video import carla
+
+        for scene, config in (("neighborhood", carla.NEIGHBORHOOD_CONFIG), ("market", carla.LARGE_CONFIG)):
+            with self.subTest(scene=scene):
+                page = self.open_page()
+                closed = threading.Event()
+                with patch.object(carla, "live_frames", side_effect=self.live_source(closed)) as frames:
+                    page.live_scene.setCurrentIndex(page.live_scene.findData(scene))
+                    page.live_btn.click()
+                    self.wait_for(lambda: all(tile.last_image is not None for tile in page.tiles))
+                    self.assertEqual(len(page.tiles), 4)
+                    self.assertEqual(len({tile.clock.text() for tile in page.tiles}), 1)
+                    self.assertEqual(frames.call_args.kwargs, {"config_path": config})
+                    self.assertFalse(page.live_scene.isEnabled())
+                    page.live_btn.click()
+                    self.wait_for(closed.is_set)
+                page.close()
 
     def test_vehicle_switch_controls_inference_and_boxes_on_running_live_tiles(self):
         closed = threading.Event()

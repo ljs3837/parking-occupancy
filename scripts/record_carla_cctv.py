@@ -79,6 +79,12 @@ def verify_recording(path, count, fps):
 
 def record(camera, config, fps, count):
     traffic = camera.traffic
+    market = config.get("scenario") == "market"
+    video_names = tuple(
+        f"대형시장주차장{i}.mp4" if market else f"{cam}.mp4" for i, cam in enumerate(NAMES, start=1)
+    )
+    with_mosaic = traffic is not None and not market
+    outputs = (*video_names, "CCTV_4view.mp4") if with_mosaic else video_names
     name = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     dest = ROOT / "data" / "observe" / "carla" / name
     staging = ROOT / "outputs"
@@ -88,35 +94,39 @@ def record(camera, config, fps, count):
         session.mkdir()
         with ExitStack() as files:
             writers = []
-            outputs = (*NAMES, "CCTV_4view") if traffic else NAMES
-            for cam in outputs:
-                writer = cv2.VideoWriter(str(session / f"{cam}.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), fps, SIZE)
+            for filename in outputs:
+                writer = cv2.VideoWriter(str(session / filename), cv2.VideoWriter_fourcc(*"mp4v"), fps, SIZE)
                 files.callback(writer.release)
                 if not writer.isOpened():
-                    raise RuntimeError(f"Cannot open MP4 writer for {cam}")
+                    raise RuntimeError(f"Cannot open MP4 writer for {filename}")
                 writers.append(writer)
             first = None
             for index in range(count):
                 seconds = index / fps
                 frame, views = camera.read(seconds)
-                if traffic:
-                    views.append(mosaic(views))
+                if with_mosaic:
+                    views = [*views, mosaic(views)]
                 if index == 0:
                     first = frame
-                    ok, preview = cv2.imencode(".jpg", views[-1] if traffic else mosaic(views))
-                    if not ok:
-                        raise RuntimeError("Cannot encode the four-camera preview")
-                    (session / "preview.jpg").write_bytes(preview.tobytes())
+                    if not market:
+                        ok, preview = cv2.imencode(".jpg", views[-1] if with_mosaic else mosaic(views))
+                        if not ok:
+                            raise RuntimeError("Cannot encode the four-camera preview")
+                        (session / "preview.jpg").write_bytes(preview.tobytes())
                 if frame != first + index:
                     raise RuntimeError(f"Unexpected simulation tick {frame}; check for another ticking client")
                 for writer, view in zip(writers, views, strict=True):
                     writer.write(view)
-        for cam in outputs:
-            verify_recording(session / f"{cam}.mp4", count, fps)
+        for filename in outputs:
+            verify_recording(session / filename, count, fps)
         manifest = dict(config, carla_version=camera.version, width=SIZE[0], height=SIZE[1], fps=fps,
                         frames=count, first_frame=first, last_frame=frame)
+        if market:
+            manifest["videos"] = dict(zip(NAMES, video_names, strict=True))
         if traffic:
-            manifest.update(scenario="five_parking_vehicles", vehicles=traffic.telemetry, mosaic="CCTV_4view.mp4")
+            manifest["vehicles"] = traffic.telemetry
+        if with_mosaic:
+            manifest.update(scenario="five_parking_vehicles", mosaic="CCTV_4view.mp4")
         (session / "session.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         dest.parent.mkdir(parents=True, exist_ok=True)
         session.rename(dest)
@@ -131,7 +141,7 @@ def main():
     parser.add_argument("--fps", type=int, default=15)
     parser.add_argument("--seconds", type=float, help="Recording duration (10 s, or 60 s with parking traffic)")
     parser.add_argument("--live", action="store_true", help="Watch a live four-camera window until Esc or Q")
-    parser.add_argument("--parking-traffic", action="store_true", help="Record five cars parking and reversing in Town04_Opt")
+    parser.add_argument("--parking-traffic", action="store_true", help="Enable the configured parking maneuvers for this scene")
     args = parser.parse_args()
     seconds = args.seconds if args.seconds is not None else (60 if args.parking_traffic else 10)
     if not 10 <= args.fps <= 100 or not math.isfinite(seconds) or seconds <= 0:

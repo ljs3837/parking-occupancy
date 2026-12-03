@@ -1,0 +1,43 @@
+{
+  "scenario": "neighborhood",
+  "map": "Town10HD_Opt",
+  "ground_z": 0.1,
+  "horizontal_fov": 78,
+  "cameras": [
+    {"name": "CAM01", "location": [-38.5, 150.9, 9.5], "look_at": [-59.2, 168.5, 0.5]},
+    {"name": "CAM02", "location": [-75.2, 150.5, 10.5], "look_at": [-56.2, 169.3, 0.5]},
+    {"name": "CAM03", "location": [-68.5, 193.5, 9.7], "look_at": [-57.3, 170.7, 0.5]},
+    {"name": "CAM04", "location": [-32.5, 191.4, 10.4], "look_at": [-56.0, 169.7, 0.5]}
+  ],
+  "clusters": [
+    {"name": "Gate-side row", "count": 4, "first_bay": [-51.35, 158.85], "yaw": 0, "spacing": 2.55, "length": 5.1},
+    {"name": "Lamp-side row", "count": 3, "first_bay": [-50.9, 174.2], "yaw": 0, "spacing": 2.8, "length": 5.2},
+    {"name": "Factory wall", "count": 3, "first_bay": [-67.55, 175.2], "yaw": 180, "spacing": 2.45, "length": 5.1},
+    {"name": "Factory corner", "count": 2, "first_bay": [-67.4, 183.8], "yaw": 180, "spacing": 3.5, "length": 5.65},
+    {"name": "Angled courtyard", "count": 5, "first_bay": [-72.6, 158.25], "yaw": 240, "spacing": 2.8, "length": 5.3},
+    {"name": "Service van alcove", "count": 1, "first_bay": [-78.7, 159.1], "yaw": 180, "spacing": 3.1, "length": 5.4},
+    {"name": "Eastern delivery pocket", "count": 1, "first_bay": [-32.2, 168.9], "yaw": 0, "spacing": 3.05, "length": 5.6},
+    {"name": "Eastern gate pocket", "count": 1, "first_bay": [-32.0, 161.9], "yaw": 0, "spacing": 2.9, "length": 5.4}
+  ],
+  "moving_bays": [
+    {"bay": 1, "side": 1},
+    {"bay": 6, "side": -1},
+    {"bay": 8, "side": -1},
+    {"bay": 14, "side": 1, "approach": 12.0},
+    {"bay": 18, "side": 1}
+  ],
+  "parked_bays": [],
+  "walkways": [
+    {"start": [-45.0, 155.7], "end": [-45.0, 184.3], "width": 1.6},
+    {"start": [-64.3, 188.7], "end": [-46.1, 188.7], "width": 1.7}
+  ],
+  "walker_paths": [
+    [[-45.0, 156.4], [-45.0, 165.0], [-45.0, 183.3]],
+    [[-63.4, 188.7], [-55.0, 188.7], [-46.9, 188.7]],
+    [[-45.5, 145.6], [-38.8, 145.6], [-30.0, 145.6]]
+  ],
+  "props": [
+    {"blueprint": "static.prop.plantpot05", "location": [-48.3, 155.2], "yaw": 24},
+    {"blueprint": "static.prop.bench01", "location": [-46.7, 171.9], "yaw": 90}
+  ]
+}
