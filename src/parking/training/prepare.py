@@ -13,7 +13,8 @@ from collections import defaultdict
 from pathlib import Path
 
 from parking.app.annotator.io import flat_points, iter_annotation_sources, polygons_from_annotation
-from parking.app.paths import DATA_DIR, ROOT
+from parking.app.paths import DATA_DIR, IMAGE_EXTS, ROOT
+from parking.common.metapklot import CNR_IMAGE_DIRS, CNR_SOURCE, cnr_image_location, read_spot_index, spots_directory
 from parking.training.occlusion import occlude_slots
 
 RUNS_DIR = ROOT / "outputs" / "train"
@@ -121,7 +122,7 @@ def _split_rows(samples: list[dict], val_rels: set[str]) -> tuple[list[tuple[str
     counts = {"cctv": 0, "rois_gopro": 0, "buffer": 0}
     for sample in samples:
         rel = str(sample.get("rel") or "")
-        if rel in val_rels:
+        if rel in val_rels and not sample.get("negative"):
             rows.append(("val", sample))
             source = rel.split("/", 1)[0]
             counts[source] = counts.get(source, 0) + 1
@@ -425,44 +426,35 @@ def _load_metapklot(skip_paths: set[str], folders: set[str] | None = None) -> li
     """MetaPKLot의 원본 spots JSON에서 사진별 주차칸 좌표와 점유 상태를 읽는다."""
     items = []
     seen = set()
-    for location, source in (
-        ("cnrpark", "CNRPark-EXT"),
-        ("metapklot/cnrpark", "CNRPark-EXT"),
-        ("metapklot/plds", "PLds"),
-    ):
+    sources = [(location, CNR_SOURCE) for location in CNR_IMAGE_DIRS] + [("metapklot/plds", "PLds")]
+    datasets = [
+        (location, source) for location, source in sources
+        if _in_selected_folder(location, folders) and (DATA_DIR / location).is_dir()
+    ]
+    cnr_locations = [location for location, source in datasets if source == CNR_SOURCE]
+    for location, source in datasets:
         images = DATA_DIR / location
-        if not _in_selected_folder(location, folders) or not images.is_dir():
-            continue
-        annotations = images.parent / "annotations" / images.name
-        for file in sorted(annotations.glob("*_spots.json")):
-            data = json.loads(file.read_bytes())
-            by_image = defaultdict(list)
-            for annotation in data["annotations"]:
-                by_image[annotation["image_id"]].append(annotation)
-            for image in data["images"]:
-                filename = image["file_name"]
-                path = images / Path(filename).relative_to(source)
+        for file in sorted(spots_directory(images).glob("*_spots.json")):
+            for filename, image in read_spot_index(file).items():
+                relative = Path(filename).relative_to(source)
+                path = images / relative
                 if filename in seen or not path.is_file():
                     continue
-                if str(path) in skip_paths:
+                # A saved edit, including an intentionally cleared image, takes
+                # precedence over the COCO record in every selected CNR copy.
+                edited = source == CNR_SOURCE and any(
+                    (DATA_DIR / "annotations" / other / relative.with_suffix(".json")).is_file()
+                    and (DATA_DIR / other / relative).is_file()
+                    for other in cnr_locations
+                )
+                if edited or str(path) in skip_paths:
                     seen.add(filename)
                     continue
-                polygons = []
-                for annotation in by_image[image["id"]]:
-                    coords = annotation["segmentation"][0]
-                    points = [
-                        [x / image["width"], y / image["height"]]
-                        for x, y in zip(coords[::2], coords[1::2])
-                    ]
-                    status = {0: "not occupied", 1: "occupied"}[annotation["category_id"]]
-                    polygons.append({"points": points, "status": status, "label": "parking_space"})
+                polygons = image.polygons()
                 if polygons:
                     seen.add(filename)
                     items.append({"rel": path.relative_to(DATA_DIR).as_posix(), "path": path, "polygons": polygons})
     return items
-
-
-IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 
 
 def _is_negative_folder(name: str) -> bool:
@@ -481,10 +473,14 @@ def _load_negatives(skip_paths: set[str], folders: set[str] | None) -> list[dict
         if folders is not None and folder.name not in folders:
             continue
         for path in sorted(folder.rglob("*")):
-            if path.suffix.lower() not in IMAGE_SUFFIXES or not path.is_file() or str(path) in skip_paths:
+            if path.suffix.lower() not in IMAGE_EXTS or not path.is_file() or str(path) in skip_paths:
+                continue
+            rel = path.relative_to(DATA_DIR)
+            if (DATA_DIR / "annotations" / rel.with_suffix(".json")).is_file():
+                # 가림 등 주차칸 학습에서 제외한 수동 색인을 배경으로 바꾸지 않는다.
                 continue
             items.append(
-                {"rel": path.relative_to(DATA_DIR).as_posix(), "path": path, "polygons": [], "negative": True}
+                {"rel": rel.as_posix(), "path": path, "polygons": [], "negative": True}
             )
     return items
 
@@ -510,12 +506,19 @@ def _in_selected_folder(rel: str, folders: set[str] | None) -> bool:
 def collect_samples(log, folders: set[str] | None = None) -> list[dict]:
     """folders가 None이면 data 아래 폴더를 전부 쓴다."""
     allowed = None if folders is None else set(folders)
-    local = [
-        item
-        for item in _load_local_annotations()
-        if _in_selected_folder(str(item.get("rel") or ""), allowed)
-    ]
-    log(f"[데이터] 로컬 색인 {len(local)}장")
+    local = []
+    edited_cnr_images = set()
+    for item in _load_local_annotations():
+        rel = item["rel"]
+        if not _in_selected_folder(rel, allowed):
+            continue
+        cnr = cnr_image_location(rel)
+        if cnr is not None:
+            _, filename = cnr
+            if filename in edited_cnr_images:
+                continue
+            edited_cnr_images.add(filename)
+        local.append(item)
     skip = {str(item["path"]) for item in local}
     use_huggingface = allowed is None or "huggingface" in allowed
     use_kaggle = allowed is None or "kaggle" in allowed
@@ -531,16 +534,25 @@ def collect_samples(log, folders: set[str] | None = None) -> list[dict]:
     if allowed is not None:
         kaggle = [item for item in kaggle if _in_selected_folder(str(item.get("rel") or ""), allowed)]
     metapklot = _load_metapklot(skip, allowed)
-    negatives = _load_negatives(skip, allowed)
-    total = len(local) + len(huggingface) + len(kaggle) + len(metapklot) + len(negatives)
+    backgrounds = _load_negatives(skip, allowed)
+    samples = local + huggingface + kaggle + metapklot + backgrounds
+    by_folder = defaultdict(list)
+    for sample in samples:
+        by_folder[sample["rel"].partition("/")[0]].append(sample)
+    selected = list_data_folders() if allowed is None else sorted(allowed)
+    for folder in selected:
+        items = by_folder[folder]
+        slots = sum(len(item["polygons"]) for item in items)
+        log(f"[데이터] {folder} 반영 {len(items):,}장 · 주차면 {slots:,}개")
+    if "cnrpark" in selected and "cnrpark_subset" in selected:
+        log("[데이터] cnrpark와 cnrpark_subset의 *_spots.json에 겹치는 사진은 한 번만 집계합니다.")
     chosen = "전체" if allowed is None else ", ".join(sorted(allowed))
     log(
-        f"[데이터] 합계 {total}장 "
-        f"(로컬 {len(local)} + 허깅페이스 {len(huggingface)} + Kaggle {len(kaggle)} + MetaPKLot {len(metapklot)}"
-        f" + 배경 {len(negatives)}) "
-        f"· 폴더 {chosen}"
+        f"[데이터] 선택 폴더 {chosen} · 합계 {len(samples):,}장 "
+        f"(편집기 색인 {len(local):,}장, 허깅페이스 {len(huggingface):,}장, Kaggle {len(kaggle):,}장, "
+        f"카메라별 원본 색인(*_spots.json) {len(metapklot):,}장, 배경 {len(backgrounds):,}장)"
     )
-    return local + huggingface + kaggle + metapklot + negatives
+    return samples
 
 
 def _pose_labels(polygons: list[dict]) -> list[str]:
@@ -644,7 +656,6 @@ def build_yolo_dataset(
         src = Path(s["path"])
         stem = f"{src.stem}_{n_img}"
         dst_img = data_dir / "images" / split / f"{stem}{src.suffix.lower()}"
-        shutil.copy2(src, dst_img)
 
         lines = []
         polygons = []
@@ -668,25 +679,22 @@ def build_yolo_dataset(
                 coords.append(f"{min(1.0, max(0.0, x)):.6f}")
                 coords.append(f"{min(1.0, max(0.0, y)):.6f}")
             lines.append("0 " + " ".join(coords))
-        if task == "pose":
+        if task == "pose" and polygons:
             lines = _pose_labels(polygons)
-        if s.get("negative"):
-            # 배경 사진: 빈 라벨 파일이면 Ultralytics가 "주차칸 없음"으로 학습한다.
-            (data_dir / "labels" / split / f"{stem}.txt").write_text("", encoding="utf-8")
+        is_background = s.get("negative") and not s["polygons"]
+        if not lines and not is_background:
+            continue
+        shutil.copy2(src, dst_img)
+        if is_background:
             n_negative += 1
-            n_img += 1
-            continue
-        if not lines:
-            dst_img.unlink(missing_ok=True)
-            continue
-        if task == "pose":
+        elif task == "pose":
             pose_counts[split] += 1
         (data_dir / "labels" / split / f"{stem}.txt").write_text(
-            "\n".join(lines) + "\n",
+            "\n".join(lines) + ("\n" if lines else ""),
             encoding="utf-8",
         )
         # Augment train only, after splitting: no augmented validation leakage.
-        if split == "train":
+        if split == "train" and lines:
             import cv2
             import numpy as np
 

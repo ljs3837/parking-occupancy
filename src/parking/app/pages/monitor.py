@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from datetime import datetime
 from pathlib import Path
 
 import cv2
@@ -28,6 +29,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from parking.app.carla_live import CarlaLiveWorker, live_frames
 from parking.app.paths import OBSERVE_DIR, VIDEO_EXTS
 from parking.app.pages.layout_editor import LayoutEditor
 from parking.fusion.resolver import SpaceFusion, merge_space_states
@@ -45,7 +47,6 @@ from parking.perception.live import (
     draw_detections,
     draw_occupancy,
     space_polygons,
-    summarize,
 )
 from parking.perception.occupancy import OccupancyFilter, assign_occupancy, summarize_occupancy
 
@@ -72,13 +73,38 @@ def default_videos() -> list[Path]:
     return list_videos()[:4]
 
 
+def carla_recordings() -> list[list[Path]]:
+    """완료 시각이 최신인 순서로, 네 영상이 모두 있는 녹화를 반환한다."""
+    sessions = []
+    for session in (OBSERVE_DIR / "carla").glob("*"):
+        if session.name.startswith(".") or not session.is_dir():
+            continue
+        manifest = session / "session.json"
+        videos = [session / f"CAM{index:02d}.mp4" for index in range(1, 5)]
+        try:
+            if not all(path.is_file() and path.stat().st_size for path in videos):
+                continue
+            if manifest.is_file():
+                recorded_at = manifest.stat().st_mtime
+            else:
+                # The recorder publishes a completed folder under its timestamp.
+                recorded_at = datetime.strptime(session.name, "%Y%m%d-%H%M%S-%f").timestamp()
+            sessions.append((recorded_at, session.name, videos))
+        except (FileNotFoundError, ValueError):
+            continue
+    return [videos for _, _, videos in sorted(sessions, reverse=True)]
+
+
 def list_videos() -> list[Path]:
     OBSERVE_DIR.mkdir(parents=True, exist_ok=True)
+    carla_root = OBSERVE_DIR / "carla"
     videos = [
         path
         for path in OBSERVE_DIR.rglob("*")
-        if path.is_file() and path.suffix.lower() in VIDEO_EXTS
+        if carla_root not in path.parents and path.is_file() and path.suffix.lower() in VIDEO_EXTS
     ]
+    for recording in carla_recordings():
+        videos.extend(recording)
     videos.sort()
     return videos
 
@@ -131,29 +157,27 @@ def capture_layout_from_video(video_path: str) -> tuple[str, Path, int]:
 class VideoWorker(QThread):
     frame_ready = pyqtSignal(int, QImage, str)
     failed = pyqtSignal(int, str)
-    model_ready = pyqtSignal(str)
     occupancy_ready = pyqtSignal(int, dict)
 
     def __init__(self, index: int, path: str, detect: bool):
         super().__init__()
         self.index = index
         self.path = path
-        self.detect = detect
+        self._inference = (detect, False, True)
         self._running = True
         self._paused = False
         self._reload = False
-        self.force_space = False
-        self._detect_now = False
-        self.model_sent = False
+
+    @property
+    def detect(self) -> bool:
+        return self._inference[0]
 
     def pause(self, paused: bool):
         self._paused = paused
 
-    def set_space_preview(self, on: bool):
-        """모델을 바꾸면 확정 레이아웃 대신 그 주차칸 모델로 다시 탐지한다."""
-        self.force_space = on
-        self.model_sent = False
-        self._detect_now = True
+    def set_inference(self, detect: bool, preview_spaces: bool, *, vehicles: bool = True):
+        # A fresh request also retries a failed model and discards the previous model's boxes.
+        self._inference = (detect, preview_spaces, vehicles)
 
     def request_reload(self):
         """확정 레이아웃(칸 이름·모양)이 바뀌면 다음 프레임에 다시 읽는다."""
@@ -172,110 +196,57 @@ class VideoWorker(QThread):
         layout_locked = is_layout_confirmed(self.path)
         _stream_id, spaces = load_layout_for_video(self.path, confirmed_only=True)
         camera_id = f"CAM_{self.index + 1:02d}"
-        occ_filter = OccupancyFilter()
-        fusion = SpaceFusion()
         vehicle_boxes: list[dict] = []
         space_boxes: list[dict] = []
-        space_states: list[dict] = [
-            {
-                "space_id": s.get("space_id"),
-                "state": "unknown",
-                "confidence": None,
-                "points": s.get("points") or [],
-            }
-            for s in spaces
-        ]
         frame_index = 0
+        frame = None
         fps = capture.get(cv2.CAP_PROP_FPS) or 30
         if fps < 1:
             fps = 30
         frame_interval = 1.0 / fps
         frame_count = capture.get(cv2.CAP_PROP_FRAME_COUNT) or 0
         total_seconds = frame_count / fps if fps else 0
+        previous_request = None
+        error = ""
 
         while self._running:
-            if self._paused:
+            request = self._inference
+            paused = self._paused
+            if paused and (frame is None or (request is previous_request and not self._reload)):
                 self.msleep(40)
                 continue
             started = time.perf_counter()
-            ok, frame = capture.read()
-            if not ok:
-                capture.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                continue
-            frame_index += 1
+            if not paused:
+                ok, frame = capture.read()
+                if not ok:
+                    capture.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                    continue
+                frame_index += 1
             height, width = frame.shape[:2]
-            if self._reload:
+            reload_layout = self._reload
+            if reload_layout:
                 self._reload = False
                 layout_locked = is_layout_confirmed(self.path)
                 _stream_id, spaces = load_layout_for_video(self.path, confirmed_only=True)
-                space_states = [
-                    {
-                        "space_id": s.get("space_id"),
-                        "state": "unknown",
-                        "confidence": None,
-                        "points": s.get("points") or [],
-                    }
-                    for s in spaces
-                ]
+            detect, preview_spaces, vehicles = request
+            reset = request is not previous_request or reload_layout
+            if reset:
+                space_boxes = []
+                vehicle_boxes = []
+                space_states = spaces
                 occ_filter = OccupancyFilter()
                 fusion = SpaceFusion()
-
-            preview = self.force_space and DETECTOR.kind == "occupancy"
-            if self.detect and preview and space_boxes:
-                view = draw_detections(frame, space_boxes)
-            elif self.detect and not preview and layout_locked and spaces:
-                view = draw_occupancy(frame, space_states, vehicle_boxes)
-            elif self.detect and space_boxes:
-                view = draw_detections(frame, space_boxes)
-            elif self.detect and vehicle_boxes:
-                view = draw_detections(frame, vehicle_boxes)
-            else:
-                view = frame
-
-            position = capture.get(cv2.CAP_PROP_POS_MSEC) / 1000
-            clock = f"{format_clock(position)} / {format_clock(total_seconds)}"
-            if self.detect and preview:
-                detail = f"모델 재탐지 · {DETECTOR.label}"
-                if space_boxes:
-                    detail += f" · {summarize(space_boxes)}"
-            elif self.detect and layout_locked and spaces:
-                occupied, vacant, _unknown = summarize_occupancy(space_states)
-                detail = f"확정 · 칸 {len(spaces)} · 점유 {occupied} · 여유 {vacant}"
-                if vehicle_boxes:
-                    detail += f" · {summarize(vehicle_boxes)}"
-            elif self.detect and space_boxes:
-                detail = f"주차칸 탐색 중 · {summarize(space_boxes)}"
-            elif self.detect and not layout_locked:
-                detail = "주차칸 모델로 탐색 중 · 레이아웃 확정 전"
-            else:
-                detail = ""
-            self.frame_ready.emit(self.index, to_qimage(view), f"{clock}|{detail}")
-
-            due = frame_index % DETECT_EVERY_N == 1 or self._detect_now
-            if self._detect_now:
-                self._detect_now = False
-            if self.detect and due:
+                error = ""
+                previous_request = request
+            find_spaces = DETECTOR.kind == "occupancy" and (preview_spaces or not layout_locked)
+            due = reset or frame_index % DETECT_EVERY_N == 1
+            if detect and due and not error:
                 try:
-                    preview = self.force_space and DETECTOR.kind == "occupancy"
-                    if preview or not layout_locked:
-                        if DETECTOR.kind != "occupancy":
-                            space_boxes = []
-                            if not self.model_sent:
-                                self.failed.emit(self.index, "주차칸(.pt) 모델을 왼쪽에서 선택하세요")
-                                self.model_sent = True
-                        else:
-                            space_boxes = DETECTOR.predict_spaces(frame)
-                            if not self.model_sent:
-                                self.model_ready.emit(f"{DETECTOR.label} · 주차칸 탐색")
-                                self.model_sent = True
-                    elif layout_locked:
-                        # 확정 후: 기본 차량 YOLO + 고정 슬롯 점유
+                    if find_spaces:
+                        space_boxes = DETECTOR.predict_spaces(frame)
+                    elif vehicles:
                         vehicle_boxes = DETECTOR.predict(frame)
-                        space_boxes = []
-                        if not self.model_sent:
-                            self.model_ready.emit("차량 YOLO · 레이아웃 확정")
-                            self.model_sent = True
-                        if spaces:
+                        if layout_locked and spaces:
                             raw = assign_occupancy(spaces, vehicle_boxes, width=width, height=height)
                             filtered = occ_filter.update(raw)
                             space_states = fusion.update(camera_id, filtered)
@@ -296,8 +267,32 @@ class VideoWorker(QThread):
                 except Exception as exc:
                     vehicle_boxes = []
                     space_boxes = []
-                    self.failed.emit(self.index, f"인식 실패: {exc}")
-                    self.detect = False
+                    error = f"인식 실패 · {exc}"
+            if request is not self._inference:
+                continue
+            view = frame
+            if not detect:
+                detail = "인식 표시 꺼짐"
+            elif error:
+                detail = error
+            elif find_spaces:
+                view = draw_detections(frame, space_boxes)
+                detail = f"{DETECTOR.label} · 주차칸 {len(space_boxes)}"
+            elif not vehicles:
+                detail = "차량 인식 꺼짐"
+                if layout_locked:
+                    view = draw_occupancy(frame, spaces)
+                    detail = f"확정 · 칸 {len(spaces)} · {detail}"
+            elif layout_locked:
+                view = draw_occupancy(frame, space_states, vehicle_boxes)
+                occupied, vacant, _unknown = summarize_occupancy(space_states)
+                detail = f"확정 · 칸 {len(spaces)} · 점유 {occupied} · 여유 {vacant}"
+            else:
+                view = draw_detections(frame, vehicle_boxes)
+                detail = f"차량 YOLO · 차량 {len(vehicle_boxes)}"
+            position = capture.get(cv2.CAP_PROP_POS_MSEC) / 1000
+            clock = f"{format_clock(position)} / {format_clock(total_seconds)}"
+            self.frame_ready.emit(self.index, to_qimage(view), f"{clock}|{detail}")
             remain = frame_interval - (time.perf_counter() - started)
             if remain > 0:
                 self.msleep(int(remain * 1000))
@@ -305,7 +300,6 @@ class VideoWorker(QThread):
 
 
 class CameraTile(QFrame):
-    model_ready = pyqtSignal(str)
     occupancy_ready = pyqtSignal(int, dict)
     picked = pyqtSignal(int)
 
@@ -354,6 +348,7 @@ class CameraTile(QFrame):
     def set_video(self, path: str):
         self.stop()
         self.path = path
+        self.last_image = None
         self.clock.setText("--:-- / --:--")
         self.screen.setText(Path(path).name)
         stream_id, spaces = load_layout_for_video(path, confirmed_only=True)
@@ -362,21 +357,18 @@ class CameraTile(QFrame):
         else:
             self.free_label.setText("미확정 · 학습 모델로 주차칸 탐색")
 
-    def play(self, detect: bool = True, preview_spaces: bool = False):
+    def play(self, detect: bool = True, preview_spaces: bool = False, *, vehicles: bool = True):
         if not self.path:
             self.clock.setText("영상을 선택")
             return
         if self.worker and self.worker.isRunning():
-            self.worker.detect = detect
-            self.worker.set_space_preview(preview_spaces)
+            self.worker.set_inference(detect, preview_spaces, vehicles=vehicles)
             self.worker.pause(False)
             return
         self.worker = VideoWorker(self.index, self.path, detect)
-        self.worker.set_space_preview(preview_spaces)
+        self.worker.set_inference(detect, preview_spaces, vehicles=vehicles)
         self.worker.frame_ready.connect(self._show_frame)
         self.worker.failed.connect(self._show_error)
-        self.worker.model_ready.connect(self.model_ready.emit)
-        self.worker.occupancy_ready.connect(self._on_occupancy)
         self.worker.occupancy_ready.connect(self.occupancy_ready.emit)
         self.worker.start()
 
@@ -387,7 +379,7 @@ class CameraTile(QFrame):
     def stop(self):
         if self.worker:
             self.worker.stop()
-            self.worker.wait(1500)
+            self.worker.wait()
             self.worker = None
 
     def _show_frame(self, index: int, image: QImage, summary: str):
@@ -403,18 +395,11 @@ class CameraTile(QFrame):
         clock, _, detail = summary.partition("|")
         self.clock.setText(clock)
         self.clock.setToolTip(detail)
-
-    def _on_occupancy(self, index: int, counts: dict):
-        if index != self.index:
-            return
-        free = counts.get("free", counts.get("vacant", 0))
-        total = counts.get("total", 0)
-        occupied = counts.get("occupied", 0)
-        self.free_label.setText(f"여유 {free}/{total} · 점유 {occupied}")
+        self.free_label.setText(detail)
 
     def _show_error(self, index: int, message: str):
         if index == self.index:
-            self.clock.setText(message)
+            self.free_label.setText(message)
 
 
 class MonitorPage(QWidget):
@@ -427,6 +412,8 @@ class MonitorPage(QWidget):
         self._playing = False
         self.preview_spaces = False
         self._preview_locked: set[str] = set()
+        self._live_worker: CarlaLiveWorker | None = None
+        self._live_paths: list[str | None] | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 8, 8, 8)
@@ -444,6 +431,10 @@ class MonitorPage(QWidget):
         self.play_btn.clicked.connect(self.toggle_all)
         self.detect_box = QCheckBox("인식 표시")
         self.detect_box.setChecked(True)
+        self.detect_box.toggled.connect(self.update_inference)
+        self.vehicle_box = QCheckBox("차량 인식")
+        self.vehicle_box.setChecked(True)
+        self.vehicle_box.toggled.connect(self.update_inference)
         self.layout_btn = QPushButton("레이아웃 적용")
         self.layout_btn.setToolTip(
             "지금 화면의 주차칸을 이때만 저장합니다. 적용 전에는 레이아웃이 없습니다."
@@ -452,6 +443,7 @@ class MonitorPage(QWidget):
         bar.addWidget(apply_btn)
         bar.addWidget(self.play_btn)
         bar.addWidget(self.detect_box)
+        bar.addWidget(self.vehicle_box)
         bar.addWidget(self.layout_btn)
         self.total_free = QLabel("전체 여유 —")
         self.total_free.setStyleSheet("color:#2ec4b6;font-weight:600;")
@@ -475,6 +467,9 @@ class MonitorPage(QWidget):
         refresh_btn = QPushButton("목록 새로고침")
         refresh_btn.clicked.connect(self.refresh_videos)
         side_layout.addWidget(refresh_btn)
+        self.live_btn = QPushButton("CARLA 라이브 연결")
+        self.live_btn.clicked.connect(self._toggle_live)
+        side_layout.addWidget(self.live_btn)
         self.video_list = QListWidget()
         self.video_list.itemClicked.connect(self.assign_selected_video)
         side_layout.addWidget(self.video_list, 1)
@@ -499,6 +494,8 @@ class MonitorPage(QWidget):
         side_layout.addWidget(name_btn)
         side_layout.addWidget(delete_btn)
         side_layout.addWidget(edit_btn)
+        self._file_controls = (self.count, apply_btn, self.layout_btn, self.space_list,
+                               self.space_name, name_btn, delete_btn, edit_btn)
 
         splitter = QSplitter()
         splitter.addWidget(scroll)
@@ -516,7 +513,86 @@ class MonitorPage(QWidget):
         paths = [tile.path for tile in self.tiles]
         if not any(paths):
             paths = [str(path) for path in default_videos()]
-        self.stop_all()
+        self._set_tiles(paths)
+
+    def _toggle_live(self):
+        if self._live_paths is None:
+            self.connect_carla_live()
+        else:
+            self.disconnect_carla_live()
+
+    def connect_carla_live(self):
+        if self._live_worker is not None or not self.isVisible():
+            return
+        self._live_paths = [tile.path for tile in self.tiles]
+        self.count.setValue(4)
+        self._set_tiles([None] * 4)
+        for widget in self._file_controls:
+            widget.setEnabled(False)
+        for tile in self.tiles:
+            tile.screen.setText("CARLA 연결 중…")
+            tile.free_label.clear()
+        self.live_btn.setText("CARLA 라이브 연결 해제")
+        self.play_btn.setText("라이브 중지")
+        self._playing = True
+        worker = CarlaLiveWorker(live_frames)
+        self._live_worker = worker
+        worker.configure(self.detect_box.isChecked(), DETECTOR, vehicles=self.vehicle_box.isChecked())
+        worker.frame_ready.connect(self._show_live_frame)
+        worker.finished.connect(self._live_finished)
+        self.status_message.emit("CARLA 주차장 CCTV 4대에 연결 중…")
+        worker.start()
+
+    def update_live_inference(self):
+        if self._live_worker and self._live_paths is not None:
+            self._live_worker.configure(self.detect_box.isChecked(), DETECTOR, vehicles=self.vehicle_box.isChecked())
+
+    def _show_live_frame(self):
+        worker = self._live_worker
+        if worker is None or self.sender() is not worker or self._live_paths is None:
+            return
+        packet = worker.take_frame()
+        if packet is None:
+            return
+        number, views = packet
+        for tile, (image, detail) in zip(self.tiles, views, strict=True):
+            tile._show_frame(tile.index, to_qimage(image), f"LIVE · {number}|{detail}")
+        self.status_message.emit(f"CARLA 라이브 · CCTV 4대 · 프레임 {number}")
+
+    def disconnect_carla_live(self):
+        if self._live_paths is None:
+            return
+        worker = self._live_worker
+        if worker is not None:
+            worker.stop_event.set()
+        paths, self._live_paths = self._live_paths, None
+        self.live_btn.setText("CARLA 라이브 연결")
+        self.live_btn.setEnabled(worker is None)
+        for widget in self._file_controls:
+            widget.setEnabled(True)
+        self.count.setValue(len(paths))
+        self._set_tiles(paths)
+        self.status_message.emit("CARLA 라이브 연결 해제")
+
+    def _live_finished(self):
+        worker = self.sender()
+        if self._live_worker is not worker:
+            return
+        self._live_worker = None
+        self.disconnect_carla_live()
+        self.live_btn.setEnabled(True)
+        if worker.error:
+            self.status_message.emit(f"CARLA 라이브 연결 실패 · {worker.error}")
+
+    def hideEvent(self, event):
+        if not event.spontaneous():
+            self.disconnect_carla_live()
+        super().hideEvent(event)
+
+    def _set_tiles(self, paths: list[str | None]):
+        for tile in self.tiles:
+            tile.occupancy_ready.disconnect(self._on_tile_occupancy)
+        self._stop_videos()
         while self.grid.count():
             item = self.grid.takeAt(0)
             if item.widget():
@@ -526,6 +602,7 @@ class MonitorPage(QWidget):
         self.tiles = []
         self._tile_counts = {}
         self._tile_states = {}
+        self.total_free.setText("전체 여유 —")
         for index in range(count):
             tile = CameraTile(index)
             if index < len(paths) and paths[index]:
@@ -540,21 +617,32 @@ class MonitorPage(QWidget):
         self.select_tile(min(self.selected_index, count - 1))
         self.status_message.emit(f"CCTV {count}화면")
 
-    def on_model_selected(self, model: dict):
+    def on_model_selected(self, model: dict, *, preview: bool = True):
         """왼쪽 모델 목록을 바꾸면, 확정된 화면이라도 그 주차칸 모델로 다시 탐지한다."""
-        self.preview_spaces = model.get("kind") == "occupancy"
+        self.preview_spaces = preview and model.get("kind") == "occupancy"
         self._preview_locked.clear()
-        if self.preview_spaces:
-            try:
-                DETECTOR.ensure_space_model()
-            except Exception as exc:
-                self.status_message.emit(f"주차칸 모델 로드 실패: {exc}")
-                return
+        if self.preview_spaces and not self.detect_box.isChecked():
+            self.detect_box.setChecked(True)
+        else:
+            self.update_inference()
+
+    def preview_current_model(self, model: dict):
+        if model["kind"] == "occupancy" and (
+            not self.preview_spaces or not self.detect_box.isChecked() or self._preview_locked
+        ):
+            self.on_model_selected(model)
+
+    def update_inference(self):
+        detect = self.detect_box.isChecked()
+        self.vehicle_box.setEnabled(detect)
+        self.update_live_inference()
+        self._tile_states.clear()
+        self._tile_counts.clear()
+        self.total_free.setText("전체 여유 —")
         for tile in self.tiles:
             if tile.worker and tile.worker.isRunning():
-                tile.worker.set_space_preview(self.preview_spaces)
-        if self.preview_spaces:
-            self.status_message.emit(f"{model.get('label')} 로 주차칸 다시 탐지")
+                tile.worker.set_inference(detect, self.preview_spaces and tile.path not in self._preview_locked,
+                                          vehicles=self.vehicle_box.isChecked())
 
     def refresh_videos(self):
         self.video_list.clear()
@@ -626,7 +714,7 @@ class MonitorPage(QWidget):
         else:
             tile.set_video(tile.path)
             if was_playing:
-                tile.play(detect)
+                tile.play(detect, vehicles=self.vehicle_box.isChecked())
         self._reload_space_list()
         self.status_message.emit(f"클래스명 {name} · 같은 클래스명은 전체 여유에서 한 칸")
 
@@ -657,7 +745,8 @@ class MonitorPage(QWidget):
             self._tile_states.pop(tile.index, None)
             self._tile_counts.pop(tile.index, None)
             if tile.worker and tile.worker.isRunning():
-                tile.worker.set_space_preview(self.preview_spaces)
+                tile.worker.set_inference(self.detect_box.isChecked(), self.preview_spaces,
+                                          vehicles=self.vehicle_box.isChecked())
                 tile.worker.request_reload()
             else:
                 tile.set_video(tile.path)
@@ -707,8 +796,16 @@ class MonitorPage(QWidget):
     def assign_selected_video(self, item: QListWidgetItem):
         if not self.tiles:
             return
+        was_live = self._live_paths is not None
+        if was_live:
+            self.disconnect_carla_live()
         tile = self.tiles[min(self.selected_index, len(self.tiles) - 1)]
         tile.set_video(item.data(Qt.ItemDataRole.UserRole))
+        if was_live and self.isVisible():
+            self.play_all()
+        elif self._playing:
+            tile.play(self.detect_box.isChecked(), self.preview_spaces and tile.path not in self._preview_locked,
+                      vehicles=self.vehicle_box.isChecked())
         self.status_message.emit(f"CAM {tile.index + 1:02d} ← {item.text()}")
 
     def confirm_layout(self):
@@ -732,9 +829,6 @@ class MonitorPage(QWidget):
             _stream_id, path, count = capture_layout_from_video(tile.path)
             tile.set_video(tile.path)
             self._preview_locked.add(tile.path)
-            if tile.worker and tile.worker.isRunning():
-                tile.worker.set_space_preview(False)
-                tile.worker.request_reload()
             self.status_message.emit(f"레이아웃 확정 {path.name} · 칸 {count} · 이후 차량 YOLO 점유")
             self._reload_space_list()
             if was_playing:
@@ -755,41 +849,17 @@ class MonitorPage(QWidget):
         if not ready:
             self.status_message.emit("오른쪽 목록에서 영상을 먼저 넣으세요")
             return
-        any_locked = any(is_layout_confirmed(tile.path) for tile in ready if tile.path)
-        any_unlocked = any(not is_layout_confirmed(tile.path) for tile in ready if tile.path)
-        if detect and any_unlocked and DETECTOR.kind != "occupancy":
-            self.status_message.emit("미확정 화면은 왼쪽 주차칸(.pt) 모델이 필요합니다")
-        if detect:
-            try:
-                if any_unlocked:
-                    if DETECTOR.kind == "occupancy":
-                        DETECTOR.ensure_space_model()
-                if any_locked:
-                    DETECTOR.ensure()
-                    if not any_unlocked:
-                        DETECTOR.unload_space_model()
-            except Exception as exc:
-                self.status_message.emit(f"모델 로드 실패: {exc}")
-                detect = False
         for tile in ready:
             preview = self.preview_spaces and tile.path not in self._preview_locked
-            tile.play(detect, preview_spaces=preview)
+            tile.play(detect, preview_spaces=preview, vehicles=self.vehicle_box.isChecked())
         self._playing = True
         self.play_btn.setText("일시정지")
-        if any_unlocked and not any_locked:
-            self.status_message.emit(
-                f"{len(ready)}개 재생 · 학습 주차칸 모델 탐색 / {DETECT_EVERY_N}프레임 · 확정 버튼으로 고정"
-            )
-        elif any_locked and not any_unlocked:
-            self.status_message.emit(
-                f"{len(ready)}개 재생 · 확정 레이아웃 + 차량 YOLO / {DETECT_EVERY_N}프레임"
-            )
-        else:
-            self.status_message.emit(
-                f"{len(ready)}개 재생 · 미확정=주차칸모델 / 확정=차량YOLO · {DETECT_EVERY_N}프레임"
-            )
+        self.status_message.emit(f"{len(ready)}개 재생 · 인식 표시 {'켜짐' if detect else '꺼짐'}")
 
     def pause_all(self):
+        if self._live_paths is not None:
+            self.disconnect_carla_live()
+            return
         for tile in self.tiles:
             tile.pause()
         self._playing = False
@@ -797,6 +867,13 @@ class MonitorPage(QWidget):
         self.status_message.emit("일시정지")
 
     def stop_all(self):
+        self.disconnect_carla_live()
+        if self._live_worker:
+            # Window shutdown must keep the thread alive until its sensors are released.
+            self._live_worker.wait()
+        self._stop_videos()
+
+    def _stop_videos(self):
         for tile in self.tiles:
             tile.stop()
         self._playing = False
@@ -804,6 +881,8 @@ class MonitorPage(QWidget):
             self.play_btn.setText("재생")
 
     def _on_tile_occupancy(self, index: int, counts: dict):
+        if not self.detect_box.isChecked() or not self.vehicle_box.isChecked():
+            return
         self._tile_counts[index] = counts
         if "states" in counts:
             self._tile_states[index] = dict(counts.get("states") or {})
