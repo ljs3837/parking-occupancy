@@ -885,9 +885,12 @@ def iter_annotation_sources() -> list[tuple[str, list[dict]]]:
             under = None
         if under is not None and len(under.parts) >= 2:
             continue
-        rel = path.relative_to(ANNOT_DIR).with_suffix(".jpg").as_posix()
+        derived = path.relative_to(ANNOT_DIR).with_suffix(".jpg").as_posix()
         data = json.loads(path.read_text(encoding="utf-8"))
-        rel = data.get("filepath") or data.get("image") or rel
+        rel = data.get("filepath") or data.get("image") or derived
+        # 폴더를 옮긴 뒤 filepath가 옛 위치를 가리키면 색인 JSON 위치에서 사진을 찾는다.
+        if not _image_exists(rel) and _image_exists(derived):
+            rel = derived
         if rel in seen:
             continue
         polygons = _polygons_from_file(path)
@@ -896,6 +899,14 @@ def iter_annotation_sources() -> list[tuple[str, list[dict]]]:
         seen.add(rel)
         rows.append((rel, polygons))
     return rows
+
+
+def _image_exists(rel: str) -> bool:
+    """확장자가 달라도(.jpg로 적혔는데 .png) 같은 이름의 사진이 있으면 있다고 본다."""
+    path = DATA_DIR / rel
+    if path.is_file():
+        return True
+    return any(path.with_suffix(ext).is_file() for ext in IMAGE_EXTS)
 
 
 def occupancy_of(tags: list[str]) -> str:

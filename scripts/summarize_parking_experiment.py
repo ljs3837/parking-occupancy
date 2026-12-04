@@ -5,7 +5,7 @@ ROOT=Path(__file__).resolve().parents[1]
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--model",default="models/yolo_spaces/yolo11s_seg_1.pt")
+    p.add_argument("--model",default="models/yolo_spaces/yolo11s_seg_01.pt")
     p.add_argument("--metrics",default="outputs/train/line_improvement/yolo11_comparison/metrics.json")
     p.add_argument("--no-preference",action="store_true")
     p.add_argument("--min-precision",type=float,default=0.)

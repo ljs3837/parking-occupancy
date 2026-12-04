@@ -1,0 +1,613 @@
+{
+  "scenario": "market",
+  "map": "Town05_Opt",
+  "ground_z": 0.1,
+  "horizontal_fov": 80,
+  "cameras": [
+    {
+      "name": "CAM01",
+      "location": [
+        -38.5,
+        -9.5,
+        14
+      ],
+      "look_at": [
+        -14,
+        -41,
+        0.2
+      ]
+    },
+    {
+      "name": "CAM02",
+      "location": [
+        20.5,
+        -9,
+        13.5
+      ],
+      "look_at": [
+        -6,
+        -39,
+        0.2
+      ]
+    },
+    {
+      "name": "CAM03",
+      "location": [
+        20,
+        -81,
+        14.5
+      ],
+      "look_at": [
+        -7,
+        -50,
+        0.2
+      ]
+    },
+    {
+      "name": "CAM04",
+      "location": [
+        -40,
+        -80.5,
+        14
+      ],
+      "look_at": [
+        -12,
+        -51,
+        0.2
+      ]
+    }
+  ],
+  "clusters": [
+    {
+      "name": "Original west island, west face",
+      "native_markings": true,
+      "count": 10,
+      "first_bay": [
+        -28.8,
+        -43.94
+      ],
+      "yaw": 0,
+      "spacing": 2.82,
+      "length": 5.3
+    },
+    {
+      "name": "Original west island, east face",
+      "native_markings": true,
+      "count": 10,
+      "first_bay": [
+        -22.35,
+        -18.56
+      ],
+      "yaw": 180,
+      "spacing": 2.82,
+      "length": 5.3
+    },
+    {
+      "name": "Original middle island, west face",
+      "native_markings": true,
+      "count": 10,
+      "first_bay": [
+        -13.7,
+        -43.94
+      ],
+      "yaw": 0,
+      "spacing": 2.82,
+      "length": 5.3
+    },
+    {
+      "name": "Original middle island, east face",
+      "native_markings": true,
+      "count": 10,
+      "first_bay": [
+        -7.25,
+        -18.56
+      ],
+      "yaw": 180,
+      "spacing": 2.82,
+      "length": 5.3
+    },
+    {
+      "name": "Original east island, west face",
+      "native_markings": true,
+      "count": 10,
+      "first_bay": [
+        3.77,
+        -43.94
+      ],
+      "yaw": 0,
+      "spacing": 2.82,
+      "length": 5.3
+    },
+    {
+      "name": "Original east island, east face",
+      "native_markings": true,
+      "count": 10,
+      "first_bay": [
+        10.21,
+        -18.56
+      ],
+      "yaw": 180,
+      "spacing": 2.82,
+      "length": 5.3
+    },
+    {
+      "name": "Extension west island, west face",
+      "count": 8,
+      "first_bay": [
+        -28.8,
+        -73.2
+      ],
+      "yaw": 0,
+      "spacing": 2.8,
+      "length": 5.2
+    },
+    {
+      "name": "Extension west island, east face",
+      "count": 8,
+      "first_bay": [
+        -22.35,
+        -53.6
+      ],
+      "yaw": 180,
+      "spacing": 2.8,
+      "length": 5.2
+    },
+    {
+      "name": "Extension middle island, west face",
+      "count": 8,
+      "first_bay": [
+        -13.7,
+        -73.2
+      ],
+      "yaw": 0,
+      "spacing": 2.8,
+      "length": 5.2
+    },
+    {
+      "name": "Extension middle island, east face",
+      "count": 8,
+      "first_bay": [
+        -7.25,
+        -53.6
+      ],
+      "yaw": 180,
+      "spacing": 2.8,
+      "length": 5.2
+    },
+    {
+      "name": "Extension east island, west face",
+      "count": 8,
+      "first_bay": [
+        3.77,
+        -73.2
+      ],
+      "yaw": 0,
+      "spacing": 2.8,
+      "length": 5.2
+    },
+    {
+      "name": "Extension east island, east face",
+      "count": 8,
+      "first_bay": [
+        10.21,
+        -53.6
+      ],
+      "yaw": 180,
+      "spacing": 2.8,
+      "length": 5.2
+    }
+  ],
+  "moving_bays": [
+    {
+      "bay": 5,
+      "side": 1,
+      "approach": 6.5
+    },
+    {
+      "bay": 55,
+      "side": -1,
+      "approach": 8
+    },
+    {
+      "bay": 64,
+      "side": 1,
+      "approach": 5.5
+    },
+    {
+      "bay": 87,
+      "side": -1,
+      "approach": 8.5
+    },
+    {
+      "bay": 105,
+      "side": -1,
+      "approach": 6
+    }
+  ],
+  "parked_bays": [
+    60,
+    66,
+    70,
+    74,
+    77,
+    81,
+    86,
+    90,
+    93,
+    99,
+    102,
+    107
+  ],
+  "walkways": [],
+  "walker_paths": [],
+  "carla_version": "0.9.16",
+  "width": 1280,
+  "height": 720,
+  "fps": 15,
+  "frames": 1800,
+  "first_frame": 236672,
+  "last_frame": 238471,
+  "videos": {
+    "CAM01": "\ub300\ud615\uc2dc\uc7a5\uc8fc\ucc28\uc7a51.mp4",
+    "CAM02": "\ub300\ud615\uc2dc\uc7a5\uc8fc\ucc28\uc7a52.mp4",
+    "CAM03": "\ub300\ud615\uc2dc\uc7a5\uc8fc\ucc28\uc7a53.mp4",
+    "CAM04": "\ub300\ud615\uc2dc\uc7a5\uc8fc\ucc28\uc7a54.mp4"
+  },
+  "vehicles": [
+    {
+      "vehicle": 1,
+      "blueprint": "vehicle.audi.a2",
+      "actor_id": 369,
+      "bay_center": [
+        -28.8,
+        -29.839999999999996
+      ],
+      "distance_m": 87.27408516503998,
+      "max_position_error_m": 0.0,
+      "phases": [
+        {
+          "phase": "entering",
+          "seconds": 0.0,
+          "frame": 236672
+        },
+        {
+          "phase": "parked",
+          "seconds": 5.533,
+          "frame": 236755
+        },
+        {
+          "phase": "reversing",
+          "seconds": 18.533,
+          "frame": 236950
+        },
+        {
+          "phase": "waiting",
+          "seconds": 29.0,
+          "frame": 237107
+        },
+        {
+          "phase": "entering",
+          "seconds": 35.0,
+          "frame": 237197
+        },
+        {
+          "phase": "parked",
+          "seconds": 45.533,
+          "frame": 237355
+        },
+        {
+          "phase": "reversing",
+          "seconds": 58.533,
+          "frame": 237550
+        },
+        {
+          "phase": "waiting",
+          "seconds": 69.0,
+          "frame": 237707
+        },
+        {
+          "phase": "entering",
+          "seconds": 75.0,
+          "frame": 237797
+        },
+        {
+          "phase": "parked",
+          "seconds": 85.533,
+          "frame": 237955
+        },
+        {
+          "phase": "reversing",
+          "seconds": 98.533,
+          "frame": 238150
+        },
+        {
+          "phase": "waiting",
+          "seconds": 109.0,
+          "frame": 238307
+        },
+        {
+          "phase": "entering",
+          "seconds": 115.0,
+          "frame": 238397
+        }
+      ]
+    },
+    {
+      "vehicle": 2,
+      "blueprint": "vehicle.mini.cooper_s",
+      "actor_id": 370,
+      "bay_center": [
+        10.209999999999999,
+        -32.66
+      ],
+      "distance_m": 87.71520115366314,
+      "max_position_error_m": 0.0,
+      "phases": [
+        {
+          "phase": "parked",
+          "seconds": 0.0,
+          "frame": 236672
+        },
+        {
+          "phase": "reversing",
+          "seconds": 9.0,
+          "frame": 236807
+        },
+        {
+          "phase": "waiting",
+          "seconds": 20.533,
+          "frame": 236980
+        },
+        {
+          "phase": "entering",
+          "seconds": 26.533,
+          "frame": 237070
+        },
+        {
+          "phase": "parked",
+          "seconds": 38.0,
+          "frame": 237242
+        },
+        {
+          "phase": "reversing",
+          "seconds": 53.0,
+          "frame": 237467
+        },
+        {
+          "phase": "waiting",
+          "seconds": 64.533,
+          "frame": 237640
+        },
+        {
+          "phase": "entering",
+          "seconds": 70.533,
+          "frame": 237730
+        },
+        {
+          "phase": "parked",
+          "seconds": 82.0,
+          "frame": 237902
+        },
+        {
+          "phase": "reversing",
+          "seconds": 97.0,
+          "frame": 238127
+        },
+        {
+          "phase": "waiting",
+          "seconds": 108.533,
+          "frame": 238300
+        },
+        {
+          "phase": "entering",
+          "seconds": 114.533,
+          "frame": 238390
+        }
+      ]
+    },
+    {
+      "vehicle": 3,
+      "blueprint": "vehicle.citroen.c3",
+      "actor_id": 371,
+      "bay_center": [
+        -28.8,
+        -62.0
+      ],
+      "distance_m": 72.5165739605885,
+      "max_position_error_m": 0.0,
+      "phases": [
+        {
+          "phase": "parked",
+          "seconds": 0.0,
+          "frame": 236672
+        },
+        {
+          "phase": "reversing",
+          "seconds": 0.533,
+          "frame": 236680
+        },
+        {
+          "phase": "waiting",
+          "seconds": 13.0,
+          "frame": 236867
+        },
+        {
+          "phase": "entering",
+          "seconds": 19.0,
+          "frame": 236957
+        },
+        {
+          "phase": "parked",
+          "seconds": 31.533,
+          "frame": 237145
+        },
+        {
+          "phase": "reversing",
+          "seconds": 48.533,
+          "frame": 237400
+        },
+        {
+          "phase": "waiting",
+          "seconds": 61.0,
+          "frame": 237587
+        },
+        {
+          "phase": "entering",
+          "seconds": 67.0,
+          "frame": 237677
+        },
+        {
+          "phase": "parked",
+          "seconds": 79.533,
+          "frame": 237865
+        },
+        {
+          "phase": "reversing",
+          "seconds": 96.533,
+          "frame": 238120
+        },
+        {
+          "phase": "waiting",
+          "seconds": 109.0,
+          "frame": 238307
+        },
+        {
+          "phase": "entering",
+          "seconds": 115.0,
+          "frame": 238397
+        }
+      ]
+    },
+    {
+      "vehicle": 4,
+      "blueprint": "vehicle.nissan.micra",
+      "actor_id": 372,
+      "bay_center": [
+        -7.250000000000001,
+        -62.0
+      ],
+      "distance_m": 82.84335397450774,
+      "max_position_error_m": 0.0,
+      "phases": [
+        {
+          "phase": "entering",
+          "seconds": 0.0,
+          "frame": 236672
+        },
+        {
+          "phase": "parked",
+          "seconds": 10.533,
+          "frame": 236830
+        },
+        {
+          "phase": "reversing",
+          "seconds": 29.533,
+          "frame": 237115
+        },
+        {
+          "phase": "waiting",
+          "seconds": 40.0,
+          "frame": 237272
+        },
+        {
+          "phase": "entering",
+          "seconds": 46.0,
+          "frame": 237362
+        },
+        {
+          "phase": "parked",
+          "seconds": 56.533,
+          "frame": 237520
+        },
+        {
+          "phase": "reversing",
+          "seconds": 75.533,
+          "frame": 237805
+        },
+        {
+          "phase": "waiting",
+          "seconds": 86.0,
+          "frame": 237962
+        },
+        {
+          "phase": "entering",
+          "seconds": 92.0,
+          "frame": 238052
+        },
+        {
+          "phase": "parked",
+          "seconds": 102.533,
+          "frame": 238210
+        }
+      ]
+    },
+    {
+      "vehicle": 5,
+      "blueprint": "vehicle.seat.leon",
+      "actor_id": 373,
+      "bay_center": [
+        10.209999999999999,
+        -67.6
+      ],
+      "distance_m": 74.18435814508277,
+      "max_position_error_m": 0.0,
+      "phases": [
+        {
+          "phase": "reversing",
+          "seconds": 0.0,
+          "frame": 236672
+        },
+        {
+          "phase": "waiting",
+          "seconds": 9.0,
+          "frame": 236807
+        },
+        {
+          "phase": "entering",
+          "seconds": 15.0,
+          "frame": 236897
+        },
+        {
+          "phase": "parked",
+          "seconds": 26.533,
+          "frame": 237070
+        },
+        {
+          "phase": "reversing",
+          "seconds": 47.533,
+          "frame": 237385
+        },
+        {
+          "phase": "waiting",
+          "seconds": 59.0,
+          "frame": 237557
+        },
+        {
+          "phase": "entering",
+          "seconds": 65.0,
+          "frame": 237647
+        },
+        {
+          "phase": "parked",
+          "seconds": 76.533,
+          "frame": 237820
+        },
+        {
+          "phase": "reversing",
+          "seconds": 97.533,
+          "frame": 238135
+        },
+        {
+          "phase": "waiting",
+          "seconds": 109.0,
+          "frame": 238307
+        },
+        {
+          "phase": "entering",
+          "seconds": 115.0,
+          "frame": 238397
+        }
+      ]
+    }
+  ]
+}

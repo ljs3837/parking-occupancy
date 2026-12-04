@@ -201,6 +201,7 @@ def train_yolo(
     data_yaml: Path | None = None,
     folders: set[str] | None = None,
     augmentation_overrides: dict[str, float] | None = None,
+    min_slot_px: float = 0.0,
     log=print,
     should_stop=None,
 ) -> Path:
@@ -222,7 +223,11 @@ def train_yolo(
     if task == "pose":
         # Corner identities depend on image orientation.
         augmentation["fliplr"] = 0.0
-    yaml_path = Path(data_yaml) if data_yaml is not None else build_yolo_dataset(log, folders=folders, task=task)
+    yaml_path = (
+        Path(data_yaml)
+        if data_yaml is not None
+        else build_yolo_dataset(log, folders=folders, task=task, min_slot_px=min_slot_px, imgsz=imgsz)
+    )
     log(f"[YOLO] data={yaml_path}")
     log(f"[YOLO] base={model_name}  epochs={epochs}  batch={batch}")
     augmentation_text = ", ".join(f"{key}={value:g}" for key, value in augmentation.items())
@@ -286,6 +291,7 @@ def train_yolo(
         f"val_images: {_validation_summary(yaml_path)}\n"
         f"{score_text}"
         f"augmentation: {augmentation_text}\n"
+        f"min_slot_px: {min_slot_px:g}{' (off)' if min_slot_px <= 0 else ' (train+val masked)'}\n"
         f"file: {dest.name}\nsource_run: {best}\n",
         encoding="utf-8",
     )

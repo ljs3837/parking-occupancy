@@ -1,4 +1,4 @@
-YOLO segment (/Users/taesoo/Projects/teamProject/parking-occupancy/models/yolo_spaces/yolo_m1-pro_8.pt)
+YOLO segment (/Users/taesoo/Projects/teamProject/parking-occupancy/models/yolo_spaces/yolo_m1-pro_08.pt)
 labels: polygon parking_space (occupancy ignored)
 device: Apple GPU (MPS)
 epochs: 5

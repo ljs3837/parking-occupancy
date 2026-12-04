@@ -39,6 +39,7 @@ class TrainWorker(QThread):
         folders: list[str],
         *,
         augmentation: dict[str, float] | None = None,
+        min_slot_px: float = 0.0,
     ):
         super().__init__()
         self.kind = kind
@@ -47,6 +48,7 @@ class TrainWorker(QThread):
         self.model_name = model_name
         self.folders = folders
         self.augmentation = augmentation
+        self.min_slot_px = min_slot_px
         self._stop = False
 
     def request_stop(self):
@@ -68,6 +70,7 @@ class TrainWorker(QThread):
                 model_name=self.model_name,
                 folders=set(self.folders),
                 augmentation_overrides=self.augmentation,
+                min_slot_px=self.min_slot_px,
                 log=log,
                 should_stop=self._should_stop,
             )
@@ -112,6 +115,20 @@ class ModelCard(QFrame):
         form.addRow("시작 모델", self.model)
         form.addRow(self.epoch_label, self.epochs)
         form.addRow("batch", self.batch)
+        self.min_slot = QSpinBox()
+        self.min_slot.setRange(0, 40)
+        self.min_slot.setValue(0)
+        self.min_slot.setSuffix(" px")
+        self.min_slot.setSpecialValueText("끔")
+        self.min_slot.setToolTip(
+            "기본 끔. 학습 해상도(긴 변 640)로 줄였을 때 칸의 짧은 변이 이 값보다 작으면 "
+            "그 칸을 사진에서 회색으로 칠하고 라벨에서 뺍니다. 라벨만 지우면 '주차칸 아님'으로 "
+            "학습되기 때문에 픽셀째 지웁니다. 검증 사진에도 같이 적용되므로, 값을 바꾼 모델끼리는 "
+            "검증 점수를 그대로 비교할 수 없습니다. 참고: GoPro 라벨은 8px 미만이 약 22%입니다."
+        )
+        min_slot_label = QLabel("작은 칸 제외")
+        min_slot_label.setToolTip(self.min_slot.toolTip())
+        form.addRow(min_slot_label, self.min_slot)
         layout.addLayout(form)
 
         aug_title = QLabel("증강 (마우스 올리면 설명)")
@@ -203,6 +220,9 @@ class ModelCard(QFrame):
     def params(self) -> tuple[int, int, str]:
         return self.epochs.value(), self.batch.value(), str(self.model.currentData())
 
+    def min_slot_px(self) -> float:
+        return float(self.min_slot.value())
+
     def augmentation_values(self) -> dict[str, float]:
         return {name: float(spin.value()) for name, spin in self.aug_spins.items()}
 
@@ -211,6 +231,7 @@ class ModelCard(QFrame):
         self._sync_model()
         self.epochs.setEnabled(not busy)
         self.batch.setEnabled(not busy)
+        self.min_slot.setEnabled(not busy)
         for spin in self.aug_spins.values():
             spin.setEnabled(not busy)
         # 목록 자체를 끄면 스크롤도 막힌다. 학습 중에는 체크만 못 바꾸게 하고 스크롤은 살린다.
@@ -291,12 +312,18 @@ class TrainPage(QWidget):
             QMessageBox.information(self, "학습", "사용할 data 폴더를 하나 이상 선택하세요.")
             return
         augmentation = self.yolo_card.augmentation_values()
+        min_slot_px = self.yolo_card.min_slot_px()
         self.log.clear()
         self._append(
             f"=== YOLO 학습 시작 ({model_name}, epochs={epochs}, batch={batch}, folders={', '.join(folders)}) ==="
         )
         self._append(
             "[UI] 증강: " + ", ".join(f"{name}={value:g}" for name, value in augmentation.items())
+        )
+        self._append(
+            f"[UI] 작은 칸 제외: 짧은 변 {min_slot_px:g}px 미만 회색 처리 (학습·검증)"
+            if min_slot_px > 0
+            else "[UI] 작은 칸 제외: 끔"
         )
         self.worker = TrainWorker(
             "yolo",
@@ -305,6 +332,7 @@ class TrainPage(QWidget):
             model_name,
             folders,
             augmentation=augmentation,
+            min_slot_px=min_slot_px,
         )
         self.worker.log.connect(self._append)
         self.worker.done.connect(self._on_done)

@@ -251,8 +251,9 @@ class Canvas(QWidget):
             )
         self._record_undo()
         self.polygons = added
-        self.selected_id = added[-1]["id"] if added else None
-        self.selected_ids = {item["id"] for item in added}
+        # 자동색인 직후에는 아무것도 선택하지 않는다.
+        self.selected_id = None
+        self.selected_ids = set()
         self.draft.clear()
         self.mark_dirty()
         self.selection_changed.emit()
@@ -708,11 +709,16 @@ class Canvas(QWidget):
         if selecting:
             shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
             hit = self._hit(n)
+            # 이미 선택된 칸을 누를 때만 이동을 시작한다. 처음 누르면 선택만 한다.
+            was_selected = bool(hit) and (
+                hit["id"] in self.selected_ids or hit["id"] == self.selected_id
+            )
             if shift and hit:
                 self.selected_ids.add(hit["id"])
                 self.selected_id = hit["id"]
                 self.apply_assign()
-                self._start_move(n)
+                if was_selected:
+                    self._start_move(n)
                 self.selection_changed.emit()
                 self.update()
                 return
@@ -735,7 +741,8 @@ class Canvas(QWidget):
             elif hit:
                 self.selected_id = hit["id"]
                 self.selected_ids = {hit["id"]}
-                self._start_move(n)
+                if was_selected:
+                    self._start_move(n)
             else:
                 self.selected_id = None
                 self.selected_ids = set()
