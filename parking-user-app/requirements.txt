@@ -1,0 +1,9 @@
+# Windows, Python 3.11. Install into the repository's .venv.
+av==18.1.0
+carla==0.9.16
+numpy
+opencv-python
+pillow
+psutil>=6
+PyQt6
+ultralytics
