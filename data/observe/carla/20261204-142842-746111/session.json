@@ -1,0 +1,114 @@
+{
+  "scenario": "unseen_evaluation",
+  "display_name": "물류창고앞주차장",
+  "map": "Town01_Opt",
+  "ground_z": 0.5532507300376892,
+  "cameras": [
+    {
+      "name": "CAM01",
+      "location": [
+        102.9791847198287,
+        260.179337186343,
+        10.05325073003769
+      ],
+      "look_at": [
+        115,
+        281,
+        0.7532507300376892
+      ]
+    },
+    {
+      "name": "CAM02",
+      "location": [
+        135.820662813657,
+        268.9791847198287,
+        10.55325073003769
+      ],
+      "look_at": [
+        115,
+        281,
+        0.7532507300376892
+      ]
+    },
+    {
+      "name": "CAM03",
+      "location": [
+        127.02081528017129,
+        301.820662813657,
+        10.05325073003769
+      ],
+      "look_at": [
+        115,
+        281,
+        0.7532507300376892
+      ]
+    },
+    {
+      "name": "CAM04",
+      "location": [
+        94.17933718634298,
+        293.0208152801713,
+        10.55325073003769
+      ],
+      "look_at": [
+        115,
+        281,
+        0.7532507300376892
+      ]
+    }
+  ],
+  "horizontal_fov": 76,
+  "clusters": [
+    {
+      "name": "row1",
+      "count": 9,
+      "first_bay": [
+        104.37382008453923,
+        289.7478168936174
+      ],
+      "yaw": 195,
+      "spacing": 2.8,
+      "length": 5.2
+    },
+    {
+      "name": "row2",
+      "count": 9,
+      "first_bay": [
+        125.62617991546077,
+        272.2521831063826
+      ],
+      "yaw": 15,
+      "spacing": 2.8,
+      "length": 5.2
+    }
+  ],
+  "intended_use": "test_only",
+  "test_site": {
+    "key": "warehouse",
+    "name": "물류창고앞주차장",
+    "map": "Town01_Opt",
+    "center": [
+      115,
+      281
+    ],
+    "angle": 15,
+    "per_row": 9
+  },
+  "construction": "New parking layout on a separately located CARLA plot; scoped native objects hidden during capture",
+  "moving_vehicles": false,
+  "parked_vehicle_count": 5,
+  "hidden_native_objects": 50,
+  "carla_version": "0.9.16",
+  "width": 640,
+  "height": 360,
+  "fps": 15,
+  "frames": 1800,
+  "first_frame": 50441,
+  "last_frame": 52240,
+  "videos": {
+    "CAM01": "물류창고앞주차장1.mp4",
+    "CAM02": "물류창고앞주차장2.mp4",
+    "CAM03": "물류창고앞주차장3.mp4",
+    "CAM04": "물류창고앞주차장4.mp4"
+  }
+}
