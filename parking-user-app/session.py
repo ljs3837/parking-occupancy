@@ -6,10 +6,11 @@ from collections import Counter, deque
 from dataclasses import dataclass, replace
 import threading
 import time
+import hashlib
 
 from profiles import load_layouts, model_profile_id, profile_id, save_layouts
-from recognition import DEFAULT_MODEL, ParkingAnalyzer
-from sources import run_carla, run_cctv
+from recognition import DEFAULT_MODEL, ParkingAnalyzer, _clean_layout
+from sources import run_carla, run_cctv, run_recording
 
 
 FRAME_TIMEOUT = 5.0
@@ -23,10 +24,14 @@ class Sample:
 
 
 class Session:
-    def __init__(self, urls=None, model_name=DEFAULT_MODEL):
+    def __init__(self, urls=None, model_name=DEFAULT_MODEL, *, recording=None):
         self.urls = urls
+        self.recording = recording
         self.cameras = tuple(sorted(urls)) if urls is not None else (1, 2, 3, 4)
         self.source_profile = profile_id(urls)
+        if recording:
+            identity = "\n".join(str(path.resolve()) for path in recording)
+            self.source_profile = "recording-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
         self.model_name = model_name
         self.profile = model_profile_id(self.source_profile, model_name)
         self.stop_event = threading.Event()
@@ -95,9 +100,9 @@ class Session:
 
     def command(self, action, *args):
         with self.lock:
-            if action in ("link_pair", "unlink_spot"):
+            if action in ("link_spots", "unlink_spot"):
                 self._pending_link_count += 1
-                self.notice = "주차면 연결 저장 중…" if action == "link_pair" else "주차면 연결 해제 중…"
+                self.notice = "주차면 연결 저장 중…" if action == "link_spots" else "주차면 연결 해제 중…"
             self.commands.append((action, args))
 
     def enable_vehicles(self, enabled):
@@ -132,7 +137,9 @@ class Session:
 
     def _capture(self):
         try:
-            if self.urls is None:
+            if self.recording:
+                run_recording(self.recording, self._on_frames, self._on_status, self.stop_event)
+            elif self.urls is None:
                 run_carla(self._on_frames, self._on_status, self.stop_event)
             else:
                 run_cctv(self.urls, self._on_frames, self._on_status, self.stop_event)
@@ -143,8 +150,15 @@ class Session:
             self.stop_event.set()
 
     def _apply_command(self, action, args, analyzer, saved, frames, profile):
-        if action in ("link_pair", "unlink_spot"):
+        if action in ("link_spots", "unlink_spot"):
             return self._change_link(action, args, analyzer, saved, profile)
+        if action == "add_space":
+            camera, points = args
+            layout = _clean_layout(camera, [*analyzer.layout(camera), {"points": points}])
+            save_layouts(profile, saved | {camera: layout})
+            analyzer.set_layout(camera, layout)
+            saved[camera] = layout
+            return f"CCTV {camera}에 주차면 {layout[-1]['space_id']}을 추가했습니다."
         if action == "edit":
             camera, spaces = args
             analyzer.set_layout(camera, spaces)
@@ -168,11 +182,11 @@ class Session:
         return message
 
     def _change_link(self, action, args, analyzer, saved, profile):
-        if action == "link_pair":
-            first_camera, target, second_camera, source = args
-            if first_camera == second_camera:
-                raise ValueError("서로 다른 CCTV에서 주차면을 하나씩 선택하세요.")
-            selected = ((first_camera, target), (second_camera, source))
+        if action == "link_spots":
+            selected = args
+            if not 2 <= len(selected) <= 4 or len({c for c, _ in selected}) != len(selected):
+                raise ValueError("서로 다른 CCTV에서 주차면을 2~4개 선택하세요.")
+            target = selected[0][1]
         else:
             camera, source = args
             selected = ((camera, source),)
@@ -191,19 +205,21 @@ class Session:
                 if identifier not in names.get(c, ()) or not any(s["space_id"] == identifier for s in pair[1].spaces):
                     raise ValueError(f"CCTV {c}의 주차면 번호가 변경되었습니다. 다시 선택하세요.")
 
-        source_members = {c for c, ids in names.items() if source in ids}
-        if action == "link_pair":
-            if source == target:
-                return f"두 주차면은 이미 {target} 한 자리로 연결되어 있습니다."
-            target_members = {c for c, ids in names.items() if target in ids}
-            overlap = source_members & target_members
-            if overlap:
-                cameras = ", ".join(str(c) for c in sorted(overlap))
-                raise ValueError(f"CCTV {cameras}에 두 칸이 모두 있어 연결할 수 없습니다.")
-            changed = source_members
-            affected = source_members | target_members
-            message = f"선택한 주차면을 연결했습니다. 공통 번호는 {target}입니다."
+        if action == "link_spots":
+            identifiers = {identifier for _, identifier in selected}
+            if len(identifiers) == 1:
+                return f"선택한 주차면은 이미 {target} 한 자리로 연결되어 있습니다."
+            conflicts = sorted(c for c, ids in names.items() if len(ids & identifiers) > 1)
+            if conflicts:
+                cameras = ", ".join(str(c) for c in conflicts)
+                raise ValueError(f"CCTV {cameras}에 서로 다른 칸이 있어 연결할 수 없습니다.")
+            replaced = identifiers - {target}
+            changed = {c for c, ids in names.items() if ids & replaced}
+            affected = {c for c, ids in names.items() if ids & identifiers}
+            message = f"CCTV {len(affected)}대의 주차면을 연결했습니다. 공통 번호는 {target}입니다."
         else:
+            source_members = {c for c, ids in names.items() if source in ids}
+            replaced = {source}
             if len(source_members) < 2:
                 return f"다른 CCTV와 연결된 자리가 아닙니다. 현재 번호는 {source}입니다."
             allocated = set().union(*names.values())
@@ -217,7 +233,7 @@ class Session:
 
         for c in changed:
             for space in layouts[c]:
-                if space["space_id"] == source:
+                if space["space_id"] in replaced:
                     space["space_id"] = target
 
         # Pin both groups' camera geometry, including auto-detected and offline
@@ -286,7 +302,7 @@ class Session:
                     if self.model_name == active_name and analyzer is not None:
                         self.space_ids = {c: tuple(s["space_id"] for s in analyzer.layout(c))
                                           for c in self.cameras if analyzer.has_layout(c)}
-                    if action in ("link_pair", "unlink_spot"):
+                    if action in ("link_spots", "unlink_spot"):
                         # The click commands only rename polygons. Keep the same
                         # observations available even when no new frame has arrived.
                         for c, (stamp, result) in list(self.results.items()):

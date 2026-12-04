@@ -1,4 +1,4 @@
-"""Operator-facing live parking monitor."""
+"""Operator-facing live parking monitor. Launch from the sibling application folder."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import sys
 import time
 
 sys.dont_write_bytecode = True
-from app_paths import APP_DIR
+from app_paths import APP_DIR, PROJECT
 user_data = Path(os.getenv("PARKING_USER_DATA_DIR") or Path(os.environ["LOCALAPPDATA"]) / "ParkingUserApp")
 os.environ["YOLO_CONFIG_DIR"] = str(user_data / "Ultralytics")
 os.environ["YOLO_AUTOINSTALL"] = "false"
@@ -17,18 +17,19 @@ os.environ["YOLO_OFFLINE"] = "true"
 import cv2
 import numpy as np
 from PyQt6.QtCore import QPointF, QRect, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
+from PyQt6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPolygonF
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QGridLayout,
-    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton,
+    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton,
     QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 
 from profiles import load_model_name, load_urls, save_model_name, save_urls
 from layout_editor import LayoutEditor
+from parking.app.annotator.canvas import Canvas
 from recognition import DEFAULT_MODEL, available_models
 from session import FRAME_TIMEOUT, Session
-from sources import camera_urls
+from sources import camera_urls, recordings
 
 
 MONITOR_NOTE = "같은 번호는 한 자리로 집계합니다.   ·   초록  빈자리     빨강  점유     회색  미확인     하늘색  차량"
@@ -230,7 +231,7 @@ class Video(QWidget):
 class CameraTile(QFrame):
     spot_clicked = pyqtSignal(int, str)
 
-    def __init__(self, camera, edit):
+    def __init__(self, camera, edit, add):
         super().__init__()
         self.setObjectName("camera")
         self.key = None
@@ -263,6 +264,9 @@ class CameraTile(QFrame):
         self.edit.setEnabled(False)
         self.edit.clicked.connect(lambda: edit(camera))
         header.addWidget(self.edit)
+        self.add = QPushButton("주차면 추가")
+        self.add.clicked.connect(lambda: add(camera))
+        header.addWidget(self.add)
         layout.addLayout(header)
         self.video.spot_clicked.connect(lambda identifier: self.spot_clicked.emit(camera, identifier))
         layout.addWidget(self.video, 1)
@@ -290,6 +294,7 @@ class CameraTile(QFrame):
 
     def waiting(self, message):
         self.edit.setEnabled(False)
+        self.add.setEnabled(False)
         if self.key == message:
             return
         self.key = message
@@ -306,6 +311,7 @@ class CameraTile(QFrame):
 
     def display(self, sample, result_pair, show_overlay, vehicles, highlight_id=None):
         self.edit.setEnabled(result_pair is not None)
+        self.add.setEnabled(True)
         self.latest_display = (sample, result_pair, show_overlay, vehicles, highlight_id)
         result = result_pair[1] if result_pair else None
         # A different camera may change this polygon's color between local frames.
@@ -423,8 +429,7 @@ class Window(QMainWindow):
         self.urls = {}
         self.remembered = False
         self.pick_mode = None
-        self.first_spot = None
-        self.second_spot = None
+        self.selected_spots = {}
         self.vacancy_rows = ()
 
         content = QWidget()
@@ -446,9 +451,11 @@ class Window(QMainWindow):
         self.demo.clicked.connect(lambda: self.start(None))
         self.connect_camera = QPushButton("내 CCTV 연결")
         self.connect_camera.clicked.connect(self.configure)
+        self.play_recording = QPushButton("녹화본 재생")
+        self.play_recording.clicked.connect(self.choose_recording)
         self.disconnect = QPushButton("연결 종료")
         self.disconnect.clicked.connect(self.stop)
-        for button in (self.demo, self.connect_camera, self.disconnect):
+        for button in (self.demo, self.connect_camera, self.play_recording, self.disconnect):
             toolbar.addWidget(button)
         model_label = QLabel("주차면 모델")
         self.models = QComboBox()
@@ -474,7 +481,7 @@ class Window(QMainWindow):
         page.addWidget(self.status)
         self.grid = QGridLayout()
         self.grid.setSpacing(8)
-        self.tiles = {c: CameraTile(c, self.edit_layout) for c in range(1, 5)}
+        self.tiles = {c: CameraTile(c, self.edit_layout, self.add_space) for c in range(1, 5)}
         for tile in self.tiles.values():
             tile.spot_clicked.connect(self.pick_spot)
         middle = QHBoxLayout()
@@ -512,7 +519,7 @@ class Window(QMainWindow):
         self.pick_link = QPushButton("클릭으로 연결")
         self.pick_unlink = QPushButton("연결 해제")
         self.confirm_link = QPushButton("연결 확인")
-        self.confirm_link.setToolTip("선택한 두 주차면을 첫 번째 칸의 번호로 저장합니다.")
+        self.confirm_link.setToolTip("선택한 2~4개 주차면을 첫 번째 칸의 번호로 저장합니다.")
         self.confirm_link.clicked.connect(self.confirm_spots)
         for mode, button in (("link", self.pick_link), ("unlink", self.pick_unlink)):
             button.setCheckable(True)
@@ -553,6 +560,7 @@ class Window(QMainWindow):
         self._set_pick_mode(None)
         self.demo.setEnabled(not running)
         self.connect_camera.setEnabled(not running)
+        self.play_recording.setEnabled(not running)
         self.disconnect.setEnabled(running and not self.disconnecting)
         self.models.setEnabled(bool(self.models.count()) and not (running and self.disconnecting))
         self.reset.setEnabled(False)
@@ -566,8 +574,7 @@ class Window(QMainWindow):
 
     def _set_pick_mode(self, mode):
         self.pick_mode = mode
-        self.first_spot = None
-        self.second_spot = None
+        self.selected_spots.clear()
         self.pick_link.setChecked(mode == "link")
         self.pick_link.setText("연결 취소" if mode == "link" else "클릭으로 연결")
         self.confirm_link.setVisible(mode == "link")
@@ -584,11 +591,8 @@ class Window(QMainWindow):
         if self.pick_mode == "unlink":
             session.command("unlink_spot", camera, identifier)
             self.change_pick_mode(None)
-        elif self.first_spot is None or self.first_spot[0] == camera:
-            self.first_spot = (camera, identifier)
-            self.refresh()
         else:
-            self.second_spot = (camera, identifier)
+            self.selected_spots[camera] = identifier
             self.refresh()
 
     def confirm_spots(self):
@@ -598,7 +602,7 @@ class Window(QMainWindow):
         self.refresh()
         if not self.confirm_link.isEnabled():
             return
-        session.command("link_pair", *self.first_spot, *self.second_spot)
+        session.command("link_spots", *self.selected_spots.items())
         self.change_pick_mode(None)
 
     def keyPressEvent(self, event):
@@ -660,10 +664,20 @@ class Window(QMainWindow):
         self.urls = dialog.urls
         self.start(self.urls)
 
-    def start(self, urls):
+    def choose_recording(self):
+        choices = {f"{name} · {paths[0].parent.name}": paths
+                   for name, paths in recordings(PROJECT / "data" / "observe" / "carla")}
+        if not choices:
+            QMessageBox.information(self, "녹화본 재생", "재생할 CCTV 4대 녹화 세트가 없습니다.")
+            return
+        name, accepted = QInputDialog.getItem(self, "녹화본 재생", "주차장 녹화본", list(choices), editable=False)
+        if accepted:
+            self.start(None, recording=choices[name])
+
+    def start(self, urls, *, recording=None):
         if self.session is not None:
             return
-        self.session = Session(urls, self.models.currentText() or DEFAULT_MODEL)
+        self.session = Session(urls, self.models.currentText() or DEFAULT_MODEL, recording=recording)
         self.session.enable_vehicles(self.vehicles.isChecked())
         self.disconnecting = False
         self.arrange(self.session.cameras)
@@ -735,17 +749,15 @@ class Window(QMainWindow):
         self.pick_unlink.setEnabled(can_unlink)
         if (self.pick_mode == "link" and not can_pick) or (self.pick_mode == "unlink" and not can_unlink):
             self._set_pick_mode(None)
-        if self.first_spot and self.first_spot[1] not in names_by_camera.get(self.first_spot[0], ()):
-            self.first_spot = None
-            self.second_spot = None
-        if self.second_spot and self.second_spot[1] not in names_by_camera.get(self.second_spot[0], ()):
-            self.second_spot = None
-        pair_selected = bool(self.first_spot and self.second_spot)
-        already_linked = pair_selected and self.first_spot[1] == self.second_spot[1]
-        self.confirm_link.setEnabled(self.pick_mode == "link" and ready and pair_selected and not already_linked)
+        for camera, identifier in list(self.selected_spots.items()):
+            if identifier not in names_by_camera.get(camera, ()):
+                self.selected_spots.clear()
+                break
+        count = len(self.selected_spots)
+        can_merge = len(set(self.selected_spots.values())) >= 2
+        self.confirm_link.setEnabled(self.pick_mode == "link" and ready and can_merge)
         current = self.vacancies.currentItem()
         highlighted = current.data(Qt.ItemDataRole.UserRole) if current and not self.pick_mode else None
-        picked = dict(spot for spot in (self.first_spot, self.second_spot) if spot)
         online = 0
         for camera in session.cameras:
             tile = self.tiles[camera]
@@ -756,26 +768,22 @@ class Window(QMainWindow):
             online += 1
             pair = results.get(camera)
             tile.display(sample, pair, self.overlay.isChecked(), self.vehicles.isChecked(),
-                         highlight_id=picked.get(camera, highlighted))
+                         highlight_id=self.selected_spots.get(camera, highlighted))
         self.reset.setEnabled(bool(online))
         self.link.setEnabled(not self.pick_mode and online == len(session.cameras) and can_pick)
         self.online.setText(f"CCTV {online} / {len(session.cameras)}대 수신")
         self.status.setText("   ·   ".join(filter(None, [source_status, analysis_status])))
         if self.pick_mode == "unlink":
             message = "연결에서 뺄 CCTV의 주차면을 클릭하세요. 이 화면의 칸에 새 번호가 붙습니다. (Esc로 취소)"
-        elif pair_selected:
-            cam1, id1 = self.first_spot
-            cam2, id2 = self.second_spot
-            pair_label = f"CCTV {cam1} [{id1}] ↔ CCTV {cam2} [{id2}]"
-            if already_linked:
-                message = f"{pair_label} · 이미 같은 자리입니다. 다른 칸을 선택하거나 취소하세요."
-            else:
-                message = f"{pair_label} · 맞으면 ‘연결 확인’을 누르세요. 다른 칸을 누르면 선택이 바뀝니다."
-        elif self.first_spot:
-            camera, name = self.first_spot
-            message = f"CCTV {camera}의 {name} 선택됨 · 다른 CCTV에서 같은 자리를 클릭하세요. (Esc로 취소)"
         elif self.pick_mode == "link":
-            message = "번호를 유지할 주차면을 먼저 클릭한 뒤, 다른 CCTV에서 같은 자리를 클릭하세요. (Esc로 취소)"
+            picks = " / ".join(f"CCTV {camera} [{name}]" for camera, name in self.selected_spots.items())
+            if count < 2:
+                message = f"{picks} · " if picks else ""
+                message += "서로 다른 CCTV에서 같은 자리를 2~4개 선택하세요. (Esc)"
+            elif can_merge:
+                message = f"{picks} · 더 선택하거나 연결 확인을 누르세요."
+            else:
+                message = f"{picks} · 이미 같은 자리입니다. 다른 칸을 선택하세요."
         else:
             message = notice or MONITOR_NOTE
         self.note.setText(message)
@@ -796,6 +804,49 @@ class Window(QMainWindow):
         except (OSError, ValueError):
             self.note.setText("선택한 모델은 이번 실행에 적용했습니다. 다음 실행을 위한 설정 저장에 실패했습니다.")
 
+    def add_space(self, camera):
+        session = self.session
+        if not session or session.stop_event.is_set():
+            return
+        frames, *_ = session.snapshot()
+        sample = frames.get(camera)
+        if not sample or time.monotonic() - sample.received >= FRAME_TIMEOUT:
+            return
+        self._set_pick_mode(None)
+        model_name = session.model_name
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"CCTV {camera:02d} · 주차면 추가")
+        dialog.resize(960, 630)
+        layout = QVBoxLayout(dialog)
+        hint = QLabel("주차면의 꼭짓점 네 개를 테두리 순서대로 클릭하세요. 네 번째 점에서 자동 저장됩니다.")
+        layout.addWidget(hint)
+        canvas = Canvas()
+        canvas.load_qimage(qimage(sample.image), [])
+        canvas.mode = "draw"
+        layout.addWidget(canvas, 1)
+        cancel = QPushButton("취소")
+        cancel.clicked.connect(dialog.reject)
+        layout.addWidget(cancel)
+
+        def finish():
+            polygons = canvas.export_polygons()
+            if not polygons:
+                return
+            points = np.asarray(polygons[-1]["points"], dtype=np.float32)
+            if len(points) == 4 and cv2.isContourConvex(points) and cv2.contourArea(points) > 1e-8:
+                dialog.points = points.tolist()
+                dialog.accept()
+            else:
+                canvas.polygons.clear()
+                canvas.update()
+                hint.setText("네 점이 볼록한 사각형을 이루도록 테두리 순서대로 다시 클릭하세요.")
+
+        canvas.changed.connect(finish)
+        QTimer.singleShot(0, canvas.fit)
+        if (dialog.exec() == QDialog.DialogCode.Accepted and self.session is session
+                and session.model_name == model_name and not session.stop_event.is_set()):
+            session.command("add_space", camera, dialog.points)
+
     def edit_layout(self, camera):
         session = self.session
         if not session or session.stop_event.is_set():
@@ -810,6 +861,9 @@ class Window(QMainWindow):
         self._set_pick_mode(None)
         spaces = pair[1].spaces
         dialog = CameraLayoutEditor(camera, qimage(sample.image), spaces, self)
+        delete = QPushButton("선택한 칸 삭제")
+        delete.clicked.connect(dialog._delete)
+        dialog.layout().insertWidget(dialog.layout().count() - 1, delete)
         dialog.setWindowTitle(f"CCTV {camera:02d} · 주차면과 번호 편집")
         for label in dialog.findChildren(QLabel):
             if label.text() == "클래스명":
@@ -843,6 +897,7 @@ class Window(QMainWindow):
 def main():
     os.chdir(APP_DIR)
     app = QApplication(sys.argv)
+    app.setWindowIcon(QIcon(str(APP_DIR / "앱이미지.png")))
     app.setStyle("Fusion")
     app.setStyleSheet("""
         QWidget { font-family: 'Malgun Gothic'; font-size: 10pt; }

@@ -138,6 +138,56 @@ def camera_urls(urls):
     return cameras
 
 
+def recordings(root):
+    """Find complete four-camera CARLA recordings."""
+    for folder in sorted(root.iterdir()) if root.is_dir() else ():
+        if not folder.is_dir():
+            continue
+        for first in sorted(folder.glob("*1.mp4")):
+            prefix = first.stem[:-1]
+            paths = tuple(folder / f"{prefix}{camera}.mp4" for camera in range(1, 5))
+            if all(path.is_file() and path.stat().st_size for path in paths):
+                yield (prefix if prefix != "CAM0" else folder.name), paths
+
+
+def run_recording(paths, on_frames, on_status, stop_event):
+    """Play four views in lockstep and loop the recording as a group."""
+    import cv2
+
+    with ExitStack() as cleanup:
+        captures = []
+        for camera, path in enumerate(paths, 1):
+            capture = cv2.VideoCapture(str(path))
+            cleanup.callback(capture.release)
+            if not capture.isOpened():
+                raise RuntimeError(f"CCTV {camera} 녹화 영상을 열 수 없습니다.")
+            captures.append(capture)
+        rates = [capture.get(cv2.CAP_PROP_FPS) for capture in captures]
+        lengths = [int(capture.get(cv2.CAP_PROP_FRAME_COUNT)) for capture in captures]
+        fps = rates[0]
+        if fps <= 0 or any(abs(rate - fps) > .01 for rate in rates) or min(lengths) <= 0 or len(set(lengths)) != 1:
+            raise RuntimeError("CCTV 4대의 영상 길이와 프레임률이 일치해야 합니다.")
+        number = 0
+        on_status("CCTV 녹화본 4대 동시 재생 · 반복")
+        while not stop_event.is_set():
+            for _ in range(lengths[0]):
+                if stop_event.is_set():
+                    return
+                start = time.monotonic()
+                images = {}
+                for camera, capture in enumerate(captures, 1):
+                    ok, frame = capture.read()
+                    if not ok:
+                        raise RuntimeError(f"CCTV {camera} 녹화 프레임을 읽을 수 없습니다.")
+                    images[camera] = frame
+                number += 1
+                on_frames(number, images)
+                if stop_event.wait(max(0, 1 / fps - (time.monotonic() - start))):
+                    return
+            if not all(capture.set(cv2.CAP_PROP_POS_FRAMES, 0) for capture in captures):
+                raise RuntimeError("녹화본을 처음부터 다시 재생할 수 없습니다.")
+
+
 def run_cctv(urls, on_frames, on_status, stop_event):
     """Read each network camera independently; dispatch callbacks on the caller's thread."""
     import av
