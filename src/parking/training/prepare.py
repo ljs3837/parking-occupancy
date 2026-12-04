@@ -26,7 +26,7 @@ MAC_HF_FRACTION = 0.10
 
 
 def next_model_path(directory: Path, stem: str) -> Path:
-    """이전 가중치는 남기고 stem_1.pt, stem_2.pt 순으로 새 경로를 만든다."""
+    """이전 가중치는 남기고 stem_01.pt, stem_02.pt 순으로 새 경로를 만든다."""
     directory.mkdir(parents=True, exist_ok=True)
     used = []
     for path in directory.glob(f"{stem}_*.pt"):
@@ -34,7 +34,7 @@ def next_model_path(directory: Path, stem: str) -> Path:
         if tail.isdigit():
             used.append(int(tail))
     number = max(used, default=0) + 1
-    return directory / f"{stem}_{number}.pt"
+    return directory / f"{stem}_{number:02d}.pt"  # 01, 02 … 이름순 정렬이 번호순과 같도록
 
 
 SAMPLES_JSON = DATA_DIR / "huggingface" / "hub" / "Voxel51" / "PKLot" / "samples.json"

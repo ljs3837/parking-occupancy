@@ -1,3 +1,0 @@
-OccupancyCNN
-file: cnn_2.pt
-val_acc: 0.9956

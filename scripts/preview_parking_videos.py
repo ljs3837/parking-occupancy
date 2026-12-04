@@ -6,7 +6,7 @@ sys.path.insert(0,str(ROOT/"src"))
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--model",default="models/yolo_spaces/yolo11s_seg_1.pt")
+    p.add_argument("--model",default="models/yolo_spaces/yolo11s_seg_01.pt")
     p.add_argument("--output",default="outputs/train/line_improvement/video_previews")
     args=p.parse_args()
     import cv2,numpy as np,torch
