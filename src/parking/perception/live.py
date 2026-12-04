@@ -30,6 +30,9 @@ COLORS = {
     "bus": (220, 200, 0),
     "truck": (220, 200, 0),
 }
+# 칸 이름 글자(BGR 노랑) + 검은 테두리. 칸 색(초록·빨강·파랑)과 겹치지 않는다.
+SPACE_ID_COLOR = (77, 225, 255)
+SPACE_ID_OUTLINE = (12, 8, 5)
 VEHICLE_WEIGHTS = "yolov8n.pt"
 # 차량 탐지 임계값. 관제 좌측 임계값(주차칸 모델용)과 분리한다.
 VEHICLE_CONF = 0.35
@@ -323,6 +326,18 @@ def draw_detections(frame_bgr: np.ndarray, boxes: list[dict]) -> np.ndarray:
     return canvas
 
 
+def _draw_space_id(canvas: np.ndarray, polygon: np.ndarray, text: str) -> None:
+    """칸 이름을 칸 가운데에 노랑 글자 + 검은 테두리로 쓴다."""
+    if not text:
+        return
+    font, scale = cv2.FONT_HERSHEY_SIMPLEX, 0.45
+    (text_w, text_h), _base = cv2.getTextSize(text, font, scale, 1)
+    cx, cy = polygon.mean(axis=0)
+    origin = (int(cx - text_w / 2), int(cy + text_h / 2))
+    cv2.putText(canvas, text, origin, font, scale, SPACE_ID_OUTLINE, 3, cv2.LINE_AA)
+    cv2.putText(canvas, text, origin, font, scale, SPACE_ID_COLOR, 1, cv2.LINE_AA)
+
+
 def draw_occupancy(
     frame_bgr: np.ndarray,
     space_states: list[dict],
@@ -333,7 +348,8 @@ def draw_occupancy(
     height, width = canvas.shape[:2]
     for space in space_states:
         state = str(space.get("state") or "unknown")
-        color = COLORS.get(state, COLORS["unknown"])
+        # 점유 판정이 없는 칸(차량 인식 꺼짐·실패)은 회색이면 바닥과 섞여 안 보인다. 확정 전과 같은 파랑으로 그린다.
+        color = COLORS["parking_space"] if state == "unknown" else COLORS.get(state, COLORS["parking_space"])
         points = space.get("points") or []
         if len(points) < 3:
             continue
@@ -346,9 +362,8 @@ def draw_occupancy(
         cv2.addWeighted(overlay, 0.28, canvas, 0.72, 0, canvas)
         outline = straightened_outline(polygon).astype(np.int32)
         cv2.polylines(canvas, [outline], True, color, 2)
-        x1, y1 = int(polygon[:, 0].min()), int(polygon[:, 1].min())
-        label = f"{space.get('space_id', '')} {state}"
-        cv2.putText(canvas, label, (x1, max(16, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA)
+        # 빈칸·점유는 칸 색으로 보이므로 글자는 칸 이름만 쓴다.
+        _draw_space_id(canvas, polygon, str(space.get("space_id") or ""))
     if vehicle_boxes:
         canvas = draw_detections(canvas, vehicle_boxes)
     return canvas

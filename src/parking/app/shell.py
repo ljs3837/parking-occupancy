@@ -92,9 +92,6 @@ class AppShell(QMainWindow):
         self.model_list = QListWidget()
         self.model_list.setMinimumHeight(140)
         self.model_list.currentItemChanged.connect(lambda item, _: self.select_model(item, from_user=True))
-        self.model_list.itemClicked.connect(
-            lambda item: self.monitor.preview_current_model(item.data(Qt.ItemDataRole.UserRole))
-        )
         nav_layout.addWidget(self.model_list)
 
         infer_form = QFormLayout()
@@ -152,7 +149,7 @@ class AppShell(QMainWindow):
             DETECTOR.use(model["kind"], model["path"], model["label"])
         occupancy = model["kind"] == "occupancy"
         if from_user or changed:
-            self.monitor.on_model_selected(model, preview=from_user)
+            self.monitor.on_model_selected(model, show=from_user)
         if occupancy:
             self.status.showMessage(f"주차칸 모델 선택 · {model['label']}")
         elif model["kind"] == "cnn":
@@ -162,7 +159,6 @@ class AppShell(QMainWindow):
 
     def _apply_inference_options(self, *_args):
         DETECTOR.set_inference(conf=float(self.conf_box.value()))
-        self.monitor.update_live_inference()
 
     def _set_status(self, msg: str):
         self.status.showMessage(msg)

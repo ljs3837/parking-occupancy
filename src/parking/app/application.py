@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import sys
 
-from PyQt6.QtCore import QTimer
 from PyQt6.QtGui import QFont, QFontDatabase
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
@@ -22,23 +21,13 @@ def _ui_font() -> QFont:
 
 
 def run() -> int:
-    scene_flags = {"--carla-large": "market", "--carla-neighborhood": "neighborhood", "--carla-live": "town04"}
-    scene = next((name for flag, name in scene_flags.items() if flag in sys.argv[1:]), None)
-    app = QApplication([arg for arg in sys.argv if arg not in scene_flags])
+    app = QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setApplicationName("Parking Occupancy")
     app.setFont(_ui_font())
 
     win = AppShell()
-    if scene:
-        win.showMaximized()
-        win.goto("monitor")
-        win.monitor.live_scene.setCurrentIndex(win.monitor.live_scene.findData(scene))
-        if scene != "town04":
-            win.monitor.detect_box.setChecked(False)
-        QTimer.singleShot(0, win.monitor.connect_carla_live)
-    else:
-        win.show()
+    win.show()
 
     if not DATA_DIR.exists():
         QMessageBox.warning(win, "알림", f"data 폴더가 없습니다.\n{DATA_DIR}")

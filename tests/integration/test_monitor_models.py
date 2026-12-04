@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import cv2
 import numpy as np
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QPointF, Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
@@ -75,7 +75,6 @@ class MonitorModelTests(unittest.TestCase):
     def test_new_checkpoint_applies_to_monitor_and_keyboard_changes_active_weights(self):
         window = self.open_shell()
         self.assertEqual(Path(self.detector.path), self.preferred)
-        self.assertFalse(window.monitor.preview_spaces)
         window.monitor.detect_box.setChecked(False)
         trained = self.models / "yolo_spaces" / "yolo_gpu_1.pt"
         trained.touch()
@@ -133,7 +132,7 @@ class MonitorModelTests(unittest.TestCase):
         page.pause_all()
         page.vehicle_box.click()
         self.wait_until(lambda: "차량 인식 꺼짐" in tile.free_label.text())
-        self.assertEqual(tile.last_image.pixelColor(40, 12).getRgb()[:3], (160, 160, 160))
+        self.assertEqual(tile.last_image.pixelColor(40, 12).getRgb()[:3], (0, 128, 255))
         self.assertNotEqual(tile.last_image.pixelColor(42, 44).blue(), 220)
         self.assertEqual(page.total_free.text(), "전체 여유 —")
         self.assertTrue(page.detect_box.isChecked())
@@ -142,6 +141,137 @@ class MonitorModelTests(unittest.TestCase):
         self.wait_until(lambda: predict.call_count > before and tile.last_image.pixelColor(42, 44).blue() == 220)
         self.assertFalse(page._playing)
         self.assertIs(tile.worker, worker)
+
+
+    def test_model_change_keeps_confirmed_layout(self):
+        locked = self.write_video("1.mp4")
+        layouts.save_layout(layouts.stream_id_from_video(locked), [
+            {"space_id": "A1", "points": [[.2, .2], [.8, .2], [.8, .8], [.2, .8]]},
+        ])
+        other = dict(points=[[60, 5], [75, 5], [75, 15], [60, 15]], label="parking_space", conf=.9,
+                     xyxy=(60, 5, 75, 15))
+        spaces = self.enterContext(patch.object(self.detector, "predict_spaces", return_value=[other]))
+        self.enterContext(patch.object(self.detector, "predict", return_value=[]))
+        window = self.open_shell()
+        page = window.monitor
+        page.play_all()
+        self.addCleanup(page.stop_all)
+        tile = page.tiles[0]
+        self.wait_until(lambda: "확정 · 칸 1" in tile.free_label.text())
+        QTest.keyClick(window.model_list, Qt.Key.Key_Down)
+        QTest.keyClick(window.model_list, Qt.Key.Key_Up)
+        QTest.qWait(300)
+        self.wait_until(lambda: "확정 · 칸 1" in tile.free_label.text())
+        self.assertTrue(layouts.is_layout_confirmed(locked))
+        spaces.assert_not_called()
+        self.assertEqual([page.space_list.item(i).text() for i in range(page.space_list.count())], ["A1"])
+
+    def test_vehicle_switch_adds_car_boxes_to_unconfirmed_camera(self):
+        self.write_video("1.mp4")
+        slot = dict(points=[[12, 20], [52, 20], [52, 50], [12, 50]], label="parking_space", conf=.9,
+                    xyxy=(12, 20, 52, 50))
+        car = dict(points=None, label="car", conf=.9, xyxy=(58, 35, 75, 52))
+        self.enterContext(patch.object(self.detector, "predict_spaces", return_value=[slot]))
+        predict = self.enterContext(patch.object(self.detector, "predict", return_value=[car]))
+        page = self.open_shell().monitor
+        page.play_all()
+        self.addCleanup(page.stop_all)
+        tile = page.tiles[0]
+        car_pixel = lambda: tile.last_image.pixelColor(66, 52).blue() > 150
+        self.wait_until(lambda: tile.last_image is not None and car_pixel()
+                        and tile.last_image.pixelColor(32, 20).blue() > 150)
+        self.assertIn("주차칸 1 · 차량 1", tile.free_label.text())
+        page.vehicle_box.click()
+        self.wait_until(lambda: "차량 인식 꺼짐" in tile.free_label.text() and not car_pixel())
+        self.assertGreater(tile.last_image.pixelColor(32, 20).blue(), 150)
+        before = predict.call_count
+        QTest.qWait(300)
+        self.assertEqual(predict.call_count, before)
+        page.vehicle_box.click()
+        self.wait_until(car_pixel)
+
+    def test_zoomed_tile_edits_layout_in_place_with_zoom(self):
+        video = self.write_video("1.mp4")
+        stream_id = layouts.stream_id_from_video(video)
+        layouts.save_layout(stream_id, [
+            {"space_id": "A1", "points": [[.2, .2], [.8, .2], [.8, .8], [.2, .8]]},
+        ])
+        page = self.open_shell().monitor
+        tile = page.tiles[0]
+        self.assertTrue(tile.edit_btn.isHidden())
+        page.toggle_zoom(0)
+        self.assertFalse(tile.edit_btn.isHidden())
+        tile.edit_btn.click()
+        self.assertTrue(tile.editing)
+        self.assertIs(tile.view.currentWidget(), tile.editor)
+        self.assertFalse(page.count.isEnabled())
+        self.assertFalse(page.video_list.isEnabled())
+        page.toggle_zoom(0)
+        self.assertEqual(page._zoomed, 0)
+
+        editor = tile.editor
+        canvas = editor.canvas
+        scale = canvas.scale
+        canvas.zoom_by(1.25)
+        self.assertAlmostEqual(canvas.scale, min(12.0, scale * 1.25))
+        self.assertEqual(canvas.names[canvas.polygons[0]["id"]], "A1")
+        canvas.polygons[0]["points"][0] = QPointF(.1, .1)
+        editor.space_list.setCurrentRow(0)
+        editor.name_edit.setText("B7")
+        editor._save()
+
+        self.assertFalse(tile.editing)
+        self.assertIs(tile.view.currentWidget(), tile.screen)
+        # 크게 본 상태에서 편집에 들어갔으면 그대로 크게 남는다.
+        self.assertEqual(page._zoomed, 0)
+        self.assertTrue(page.count.isEnabled())
+        _sid, spaces = layouts.load_layout_for_video(str(video), confirmed_only=True)
+        self.assertEqual([space["space_id"] for space in spaces], ["B7"])
+        self.assertEqual([round(v, 3) for v in spaces[0]["points"][0]], [.1, .1])
+        self.assertEqual([page.space_list.item(i).text() for i in range(page.space_list.count())], ["B7"])
+
+    def test_unchanged_edit_cancels_without_prompt(self):
+        video = self.write_video("1.mp4")
+        layouts.save_layout(layouts.stream_id_from_video(video), [
+            {"space_id": "A1", "points": [[.2, .2], [.8, .2], [.8, .8], [.2, .8]]},
+        ])
+        page = self.open_shell().monitor
+        page.start_inline_edit(0)
+        tile = page.tiles[0]
+        self.assertEqual(page._zoomed, 0)
+        tile.editor._cancel()
+        self.assertFalse(tile.editing)
+        self.assertTrue(page.count.isEnabled())
+        # 격자에서 바로 편집에 들어갔으면 끝난 뒤 전체 화면으로 돌아간다.
+        self.assertIsNone(page._zoomed)
+        self.assertTrue(all(not t.isHidden() for t in page.tiles))
+
+    def test_new_slot_in_editor_gets_next_camera_number(self):
+        video = self.write_video("1.mp4")
+        layouts.save_layout(layouts.stream_id_from_video(video), [
+            {"space_id": "1-1", "points": [[.1, .1], [.3, .1], [.3, .3], [.1, .3]]},
+            {"space_id": "1-2", "points": [[.5, .5], [.7, .5], [.7, .7], [.5, .7]]},
+        ])
+        page = self.open_shell().monitor
+        self.assertFalse(hasattr(page, "auto_id_btn"))
+        page.start_inline_edit(0)
+        editor = page.tiles[0].editor
+        editor.canvas.mode = "draw"
+        editor.canvas.draft = [QPointF(.75, .1), QPointF(.9, .1), QPointF(.9, .3), QPointF(.75, .3)]
+        editor.canvas.close_draft()
+        names = [space["space_id"] for space in editor.result_spaces()]
+        self.assertEqual(sorted(names), ["1-1", "1-2", "1-3"])
+
+    def test_space_id_is_written_inside_slot_in_its_own_color(self):
+        frame = np.zeros((80, 120, 3), np.uint8)
+        view = live.draw_occupancy(frame, [
+            {"space_id": "A1", "state": "empty", "points": [[.2, .2], [.8, .2], [.8, .8], [.2, .8]]},
+        ])
+        b, g, r = live.SPACE_ID_COLOR
+        inside = view[24:56, 36:84].astype(int)
+        hits = (abs(inside[..., 0] - b) < 30) & (abs(inside[..., 1] - g) < 30) & (abs(inside[..., 2] - r) < 30)
+        self.assertGreater(int(hits.sum()), 5)
+        self.assertEqual(int(((abs(view[:16].astype(int) - (b, g, r)) < 30).all(axis=2)).sum()), 0)
 
 
 if __name__ == "__main__":

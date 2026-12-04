@@ -4,7 +4,7 @@ import math
 import uuid
 
 from PyQt6.QtCore import QPointF, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QCursor, QImage, QPainter, QPen, QPolygonF
+from PyQt6.QtGui import QColor, QCursor, QFontMetricsF, QImage, QPainter, QPainterPath, QPen, QPolygonF
 from PyQt6.QtWidgets import QApplication, QWidget
 
 from parking.app.annotator.io import occupancy_of
@@ -17,6 +17,9 @@ OCC_COLORS = {
 OCCLUSION_COLOR = QColor("#a78bfa")
 # 화면 픽셀. 확대와 상관없이 같은 거리 안에서 기존 꼭짓점에 붙인다.
 SNAP_RADIUS_PX = 16
+# 칸 이름 글자. 칸 색과 겹치지 않게 노랑 + 검은 테두리.
+NAME_COLOR = QColor("#ffe14d")
+NAME_OUTLINE = QColor("#05080c")
 
 
 class Canvas(QWidget):
@@ -58,6 +61,12 @@ class Canvas(QWidget):
         self._snap_norm: QPointF | None = None
         self._hover_norm: QPointF | None = None
         self._warping = False
+        # 폴리곤 id → 칸 이름. 주면 칸 안에 이름을 쓴다(관제 칸 편집).
+        self.names: dict[str, str] | None = None
+        # 선택 모드에서 빈 곳을 끌면 화면을 옮긴다(관제 칸 편집).
+        self.pan_on_empty = False
+        # 주면 모든 칸을 이 색으로 그린다(관제 칸 편집은 영상과 같은 파랑).
+        self.shape_color: QColor | None = None
 
     @property
     def dirty(self) -> bool:
@@ -549,6 +558,8 @@ class Canvas(QWidget):
             is_occlusion = p.get("label") == "occlusion" or "occlusion" in p.get("tags", [])
             occ = "occlusion" if is_occlusion else occupancy_of(p["tags"])
             color = OCCLUSION_COLOR if is_occlusion else OCC_COLORS.get(occ, OCC_COLORS["unknown"])
+            if self.shape_color is not None:
+                color = self.shape_color
             selected = p["id"] in self.selected_ids or p["id"] == self.selected_id
             fill = QColor(color)
             fill.setAlpha(90 if selected else 55)
@@ -567,6 +578,9 @@ class Canvas(QWidget):
                 sum(pt.x() for pt in screen_pts) / len(screen_pts),
                 sum(pt.y() for pt in screen_pts) / len(screen_pts),
             )
+            if self.names is not None:
+                self._paint_name(painter, c, self.names.get(p["id"], ""))
+                continue
             painter.setPen(QColor("#e7eef7"))
             source = (p.get("source_name") or "").strip()
             if is_occlusion:
@@ -596,6 +610,32 @@ class Canvas(QWidget):
             painter.setPen(QPen(QColor("#f4a261"), 2))
             painter.drawEllipse(center, 7, 7)
 
+    def _paint_name(self, painter: QPainter, center: QPointF, text: str):
+        """칸 가운데에 이름을 노랑 글자 + 검은 테두리로 쓴다."""
+        if not text:
+            return
+        font = painter.font()
+        metrics = QFontMetricsF(font)
+        width = metrics.horizontalAdvance(text)
+        base = QPointF(center.x() - width / 2, center.y() + (metrics.ascent() - metrics.descent()) / 2)
+        path = QPainterPath()
+        path.addText(base, font, text)
+        painter.save()
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.strokePath(path, QPen(NAME_OUTLINE, 3.2))
+        painter.fillPath(path, NAME_COLOR)
+        painter.restore()
+
+    def zoom_by(self, factor: float, anchor: QPointF | None = None):
+        """anchor(화면 좌표)를 고정한 채 확대·축소한다. 없으면 가운데 기준."""
+        if not self.image:
+            return
+        pos = anchor if anchor is not None else QPointF(self.width() / 2, self.height() / 2)
+        before = self.to_norm(pos)
+        self.scale = max(0.05, min(12.0, self.scale * factor))
+        self.offset += pos - self.to_screen(before)
+        self.update()
+
     def _paint_selected_vertex(self, painter: QPainter):
         """R로 지워질 꼭짓점 1개를 크게 강조한다."""
         index = self.selected_vertex_index()
@@ -613,13 +653,7 @@ class Canvas(QWidget):
             self._scale_by_wheel(event.angleDelta().y())
             event.accept()
             return
-        pos = event.position()
-        before = self.to_norm(pos)
-        factor = 1.12 if event.angleDelta().y() > 0 else 0.89
-        self.scale = max(0.05, min(12.0, self.scale * factor))
-        after = self.to_screen(before)
-        self.offset += pos - after
-        self.update()
+        self.zoom_by(1.12 if event.angleDelta().y() > 0 else 0.89, event.position())
 
     def _start_move(self, n: QPointF):
         self._dragging = True
@@ -694,6 +728,9 @@ class Canvas(QWidget):
         if snap is not None:
             n = snap
         elif not (0 <= n.x() <= 1 and 0 <= n.y() <= 1):
+            if self.pan_on_empty and self.mode == "select" and event.button() == Qt.MouseButton.LeftButton:
+                self._panning = True
+                self._pan_last = pos
             return
 
         if self.mode == "toggle" and event.button() == Qt.MouseButton.LeftButton:
@@ -746,6 +783,9 @@ class Canvas(QWidget):
             else:
                 self.selected_id = None
                 self.selected_ids = set()
+                if self.pan_on_empty and event.button() == Qt.MouseButton.LeftButton:
+                    self._panning = True
+                    self._pan_last = pos
             self.selection_changed.emit()
             self.update()
             return
