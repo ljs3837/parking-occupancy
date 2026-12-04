@@ -642,6 +642,69 @@ def _detect_label(points: list) -> str | None:
     return f"0 {(x1 + x2) / 2:.6f} {(y1 + y2) / 2:.6f} {width:.6f} {height:.6f}"
 
 
+# 작은 칸을 지울 때 칠하는 색. Ultralytics가 여백에 쓰는 회색과 같다.
+SMALL_SLOT_FILL = (114, 114, 114)
+
+
+def slot_short_side(points, width: int, height: int, imgsz: int) -> float:
+    """정규화 꼭짓점 → 학습 해상도(긴 변 imgsz)에서 칸을 감싸는 회전 사각형의 짧은 변(px)."""
+    import cv2
+    import numpy as np
+
+    scale = imgsz / max(width, height)
+    pts = np.asarray(points, np.float32) * np.array([width * scale, height * scale], np.float32)
+    return float(min(cv2.minAreaRect(pts)[1]))
+
+
+def mask_small_slots(image, polygons: list[dict], min_px: float, imgsz: int):
+    """짧은 변이 min_px 미만인 칸을 회색으로 칠하고 목록에서 뺀다.
+
+    라벨만 지우면 그 칸이 '배경'으로 학습되므로 픽셀째 지운다. 남는 칸과 겹치는 부분은 칠하지 않는다.
+    반환: (이미지, 남은 칸 목록, 지운 칸 수)
+    """
+    import cv2
+    import numpy as np
+
+    if min_px <= 0 or not polygons:
+        return image, polygons, 0
+    height, width = image.shape[:2]
+    size = np.array([width, height], np.float32)
+    kept, small = [], []
+    for poly in polygons:
+        points = poly.get("points") or []
+        is_slot = len(points) >= 3 and poly.get("label") != "occlusion" and poly.get("status") != "occlusion"
+        if is_slot and slot_short_side(points, width, height, imgsz) < min_px:
+            small.append(poly)
+        else:
+            kept.append(poly)
+    if not small:
+        return image, polygons, 0
+    mask = np.zeros((height, width), np.uint8)
+    for poly in small:
+        cv2.fillPoly(mask, [np.round(np.asarray(poly["points"], np.float32) * size).astype(np.int32)], 255)
+    # 칸 테두리 선까지 덮도록 학습 해상도 기준 1px만큼 넓힌다.
+    grow = max(1, round(max(width, height) / imgsz))
+    mask = cv2.dilate(mask, np.ones((2 * grow + 1, 2 * grow + 1), np.uint8))
+    for poly in kept:
+        points = poly.get("points") or []
+        if len(points) >= 3:
+            cv2.fillPoly(mask, [np.round(np.asarray(points, np.float32) * size).astype(np.int32)], 0)
+    out = image.copy()
+    out[mask > 0] = SMALL_SLOT_FILL
+    return out, kept, len(small)
+
+
+def _write_image(path: Path, image) -> None:
+    import cv2
+
+    ext = path.suffix.lower()
+    params = [cv2.IMWRITE_JPEG_QUALITY, 95] if ext in {".jpg", ".jpeg"} else []
+    ok, encoded = cv2.imencode(ext, image, params)
+    if not ok:
+        raise RuntimeError(f"Could not encode {path}")
+    encoded.tofile(str(path))
+
+
 def _write_train_copy(data_dir: Path, stem: str, suffix: str, image, label_text: str) -> None:
     import cv2
 
@@ -654,8 +717,17 @@ def _write_train_copy(data_dir: Path, stem: str, suffix: str, image, label_text:
 
 
 def build_yolo_dataset(
-    log, *, samples=None, output_dir=None, folders=None, task="segment", val_rels=None
+    log,
+    *,
+    samples=None,
+    output_dir=None,
+    folders=None,
+    task="segment",
+    val_rels=None,
+    min_slot_px: float = 0.0,
+    imgsz: int = 640,
 ) -> Path:
+    """min_slot_px > 0이면 학습 해상도(imgsz)에서 짧은 변이 그보다 작은 칸을 학습·검증 모두에서 회색 처리하고 뺀다."""
     if task not in {"segment", "pose", "detect", "obb"}:
         raise ValueError(f"Unsupported parking-space task: {task}")
     samples = list(collect_samples(log, folders) if samples is None else samples)
@@ -713,15 +785,30 @@ def build_yolo_dataset(
     n_occluded = 0
     n_low_quality = 0
     n_negative = 0
+    small_masked = {"train": 0, "val": 0}
+    n_all_small = 0
     pose_counts = {"train": 0, "val": 0}
     for split, s in rows:
         src = Path(s["path"])
         stem = f"{src.stem}_{n_img}"
         dst_img = data_dir / "images" / split / f"{stem}{src.suffix.lower()}"
 
+        sample_polygons = s["polygons"]
+        masked_image = None
+        if min_slot_px > 0 and sample_polygons:
+            import cv2
+            import numpy as np
+
+            source_image = cv2.imdecode(np.fromfile(str(src), dtype=np.uint8), cv2.IMREAD_COLOR)
+            if source_image is not None:
+                masked, sample_polygons, n_small = mask_small_slots(source_image, sample_polygons, min_slot_px, imgsz)
+                if n_small:
+                    masked_image = masked
+                    small_masked[split] += n_small
+
         lines = []
         polygons = []
-        for poly in s["polygons"]:
+        for poly in sample_polygons:
             # 점유(empty/occupied)는 무시하고 주차칸 좌표만 단일 클래스로 학습한다.
             if poly.get("label") == "occlusion" or poly.get("status") == "occlusion":
                 continue
@@ -745,8 +832,13 @@ def build_yolo_dataset(
             lines = _pose_labels(polygons)
         is_background = s.get("negative") and not s["polygons"]
         if not lines and not is_background:
+            if masked_image is not None:
+                n_all_small += 1
             continue
-        shutil.copy2(src, dst_img)
+        if masked_image is not None:
+            _write_image(dst_img, masked_image)
+        else:
+            shutil.copy2(src, dst_img)
         if is_background:
             n_negative += 1
         elif task == "pose":
@@ -761,10 +853,14 @@ def build_yolo_dataset(
             import numpy as np
 
             label_text = "\n".join(lines) + ("\n" if lines else "")
-            image = cv2.imdecode(np.fromfile(str(src), dtype=np.uint8), cv2.IMREAD_COLOR)
+            image = (
+                masked_image
+                if masked_image is not None
+                else cv2.imdecode(np.fromfile(str(src), dtype=np.uint8), cv2.IMREAD_COLOR)
+            )
             if image is not None:
                 if lines:
-                    augmented, changed = occlude_slots(image, s["polygons"], seed=42 + n_img)
+                    augmented, changed = occlude_slots(image, sample_polygons, seed=42 + n_img)
                     if changed:
                         _write_train_copy(data_dir, stem, "occluded", augmented, label_text)
                         n_occluded += 1
@@ -773,6 +869,12 @@ def build_yolo_dataset(
                 n_low_quality += 1
         n_img += 1
 
+    if min_slot_px > 0:
+        log(
+            f"[YOLO] 작은 칸 제외: 짧은 변 {min_slot_px:g}px 미만(긴 변 {imgsz} 기준)을 회색 처리"
+            f" · 학습 {small_masked['train']:,}칸 · 검증 {small_masked['val']:,}칸"
+            + (f" · 칸이 전부 작아 뺀 사진 {n_all_small}장" if n_all_small else "")
+        )
     log(f"[YOLO] synthetic partial occlusion: {n_occluded} train images; full labels retained")
     log(f"[YOLO] 저화질(관제 영상 흉내) 사본 {n_low_quality}장 추가 · 원본과 같은 라벨")
     if n_negative:
