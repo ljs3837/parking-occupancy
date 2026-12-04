@@ -1,0 +1,74 @@
+{
+  "filepath": "CARLA_주차장24곳_CCTV_96장/ch/lot09_Town07_landscaped_island_parking_cam03.png",
+  "tags": [],
+  "_media_type": "image",
+  "parking_spaces": {
+    "_cls": "Polylines",
+    "polylines": [
+      {
+        "_cls": "Polyline",
+        "id": "p_fabafcee",
+        "attributes": {},
+        "tags": [],
+        "label": "parking_space",
+        "points": [
+          [
+            [
+              0.36103816526610644,
+              0.5175070028011204
+            ],
+            [
+              0.5153186274509804,
+              0.7042483660130718
+            ],
+            [
+              0.7429096638655464,
+              0.44553376906318076
+            ],
+            [
+              0.5612745098039216,
+              0.28797074385309673
+            ]
+          ]
+        ],
+        "index": 1,
+        "closed": true,
+        "filled": true,
+        "occupancy_status": "not occupied",
+        "space_id": 1
+      },
+      {
+        "_cls": "Polyline",
+        "id": "p_81068c7c",
+        "attributes": {},
+        "tags": [],
+        "label": "parking_space",
+        "points": [
+          [
+            [
+              0.7429096638655464,
+              0.44553376906318076
+            ],
+            [
+              0.9464285714285715,
+              0.5875350140056022
+            ],
+            [
+              0.7549457282913166,
+              0.986305633364457
+            ],
+            [
+              0.5153186274509804,
+              0.7042483660130718
+            ]
+          ]
+        ],
+        "index": 2,
+        "closed": true,
+        "filled": true,
+        "occupancy_status": "not occupied",
+        "space_id": 2
+      }
+    ]
+  }
+}
