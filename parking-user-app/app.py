@@ -21,7 +21,7 @@ from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QGridLayout,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton,
-    QSizePolicy, QVBoxLayout, QWidget,
+    QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 
 from profiles import load_model_name, load_urls, save_model_name, save_urls
@@ -41,6 +41,9 @@ def qimage(frame):
 
 class Video(QWidget):
     spot_clicked = pyqtSignal(str)
+    zoom_changed = pyqtSignal(float)
+    MAX_ZOOM = 8.0
+    ZOOM_STEP = 1.5
 
     def __init__(self):
         super().__init__()
@@ -51,22 +54,115 @@ class Video(QWidget):
         self.highlight_id = None
         self.pick_mode = False
         self.overlay_shown = False
+        self.native_size = QSize()
+        self.zoom = 1.0
+        self.view_center = QPointF(.5, .5)
+        self.press_position = None
+        self.dragged = False
+        self.setToolTip("마우스 휠로 확대·축소하고, 확대된 화면은 끌어서 이동하세요.")
         self.setMinimumSize(150, 82)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def sizeHint(self):
         return QSize(400, 225)
 
+    def clear_view(self):
+        self.image = QImage()
+        self.native_size = QSize()
+        self.zoom = 1.0
+        self.view_center = QPointF(.5, .5)
+        self.press_position = None
+        self.update_cursor()
+
+    @staticmethod
+    def _clamp_origin(start, extent, viewport):
+        if extent <= viewport:
+            return (viewport - extent) // 2
+        return max(viewport - extent, min(0, round(start)))
+
     def image_rect(self):
-        size = self.image.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
-        target = QRect(0, 0, size.width(), size.height())
-        target.moveCenter(self.rect().center())
-        return target
+        source = self.native_size if self.native_size.isValid() else self.image.size()
+        fit = source.scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
+        width = max(1, round(fit.width() * self.zoom))
+        height = max(1, round(fit.height() * self.zoom))
+        center = self.rect().center()
+        left = self._clamp_origin(center.x() - self.view_center.x() * (width - 1), width, self.width())
+        top = self._clamp_origin(center.y() - self.view_center.y() * (height - 1), height, self.height())
+        return QRect(left, top, width, height)
+
+    def _move_image(self, left, top, rect):
+        left = self._clamp_origin(left, rect.width(), self.width())
+        top = self._clamp_origin(top, rect.height(), self.height())
+        center = self.rect().center()
+        self.view_center = QPointF((center.x() - left) / max(1, rect.width() - 1),
+                                   (center.y() - top) / max(1, rect.height() - 1))
+        self.update()
+
+    def set_zoom(self, value, anchor=None):
+        if self.image.isNull():
+            return
+        value = min(self.MAX_ZOOM, max(1.0, value))
+        if self.zoom == value:
+            return
+        old = self.image_rect()
+        anchor = QPointF(self.rect().center()) if anchor is None else anchor
+        x = (anchor.x() - old.left()) / max(1, old.width() - 1)
+        y = (anchor.y() - old.top()) / max(1, old.height() - 1)
+        self.zoom = value
+        new = self.image_rect()
+        self._move_image(anchor.x() - x * (new.width() - 1), anchor.y() - y * (new.height() - 1), new)
+        self.press_position = None
+        self.update_cursor()
+        self.zoom_changed.emit(self.zoom)
+
+    def update_cursor(self):
+        if self.pick_mode:
+            cursor = Qt.CursorShape.CrossCursor
+        else:
+            cursor = Qt.CursorShape.OpenHandCursor if self.zoom > 1 else Qt.CursorShape.ArrowCursor
+        self.setCursor(cursor)
+
+    def wheelEvent(self, event):
+        delta = event.angleDelta().y()
+        if not delta:
+            delta = event.pixelDelta().y()
+        if not delta or self.image.isNull() or not self.image_rect().contains(event.position().toPoint()):
+            return super().wheelEvent(event)
+        self.set_zoom(self.zoom * self.ZOOM_STEP ** max(-4., min(4., delta / 120.)), event.position())
+        event.accept()
 
     def mousePressEvent(self, event):
-        if (event.button() != Qt.MouseButton.LeftButton or not self.pick_mode
-                or self.image.isNull() or time.monotonic() >= self.valid_until):
+        if (event.button() != Qt.MouseButton.LeftButton or self.image.isNull()
+                or not (self.pick_mode or self.zoom > 1)
+                or not self.image_rect().contains(event.position().toPoint())):
             return super().mousePressEvent(event)
+        self.press_position = event.position()
+        self.press_rect = self.image_rect()
+        self.dragged = False
+        event.accept()
+
+    def _drag_to(self, position):
+        delta = position - self.press_position
+        if delta.manhattanLength() >= QApplication.startDragDistance():
+            self.dragged = True
+        if self.dragged and self.zoom > 1:
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            self._move_image(self.press_rect.left() + delta.x(), self.press_rect.top() + delta.y(), self.press_rect)
+
+    def mouseMoveEvent(self, event):
+        if self.press_position is None:
+            return super().mouseMoveEvent(event)
+        self._drag_to(event.position())
+        event.accept()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() != Qt.MouseButton.LeftButton or self.press_position is None:
+            return super().mouseReleaseEvent(event)
+        self._drag_to(event.position())
+        self.press_position = None
+        self.update_cursor()
+        if self.dragged or not self.pick_mode or self.image.isNull() or time.monotonic() >= self.valid_until:
+            return
         target = self.image_rect()
         position = event.position()
         if not target.contains(position.toPoint()) or target.width() < 2 or target.height() < 2:
@@ -98,7 +194,8 @@ class Video(QWidget):
                 selected = polygon
             else:
                 painter.drawPolygon(polygon)
-        if selected is None:
+        visible = target.intersected(self.rect())
+        if selected is None or not selected.boundingRect().toAlignedRect().intersects(visible):
             return
         painter.setBrush(QColor(255, 208, 46, 60))
         painter.setPen(QPen(QColor("#202015"), 6))
@@ -107,12 +204,12 @@ class Video(QWidget):
         painter.setPen(QPen(QColor("#ffda37"), 3))
         painter.drawPolygon(selected)
         metrics = painter.fontMetrics()
-        label = metrics.elidedText(self.highlight_id, Qt.TextElideMode.ElideRight, max(1, target.width() - 10))
+        label = metrics.elidedText(self.highlight_id, Qt.TextElideMode.ElideRight, max(1, visible.width() - 10))
         badge = QRect(0, 0, metrics.horizontalAdvance(label) + 8, metrics.height() + 4)
         bounds = selected.boundingRect()
-        badge.moveLeft(max(target.left(), min(round(bounds.center().x() - badge.width() / 2),
-                                              target.right() - badge.width() + 1)))
-        badge.moveTop(max(target.top(), round(bounds.top()) - badge.height()))
+        badge.moveLeft(max(visible.left(), min(round(bounds.center().x() - badge.width() / 2),
+                                               visible.right() - badge.width() + 1)))
+        badge.moveTop(max(visible.top(), round(bounds.top()) - badge.height()))
         painter.fillRect(badge, QColor("#ffda37"))
         painter.setPen(QColor("#202015"))
         painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, label)
@@ -137,6 +234,7 @@ class CameraTile(QFrame):
         super().__init__()
         self.setObjectName("camera")
         self.key = None
+        self.latest_display = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 6, 10, 7)
         layout.setSpacing(4)
@@ -145,14 +243,27 @@ class CameraTile(QFrame):
         title.setObjectName("cameraTitle")
         header.addWidget(title)
         self.state = QLabel()
-        header.addWidget(self.state)
-        header.addStretch()
+        self.state.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        header.addWidget(self.state, 1)
+        self.video = Video()
+        self.zoom_out = QToolButton()
+        self.zoom_in = QToolButton()
+        self.fit_view = QToolButton()
+        for button, label, hint in ((self.zoom_out, "−", "화면 축소"), (self.zoom_in, "+", "화면 확대"),
+                                    (self.fit_view, "맞춤", "전체 화면에 맞추기")):
+            button.setText(label)
+            button.setToolTip(hint)
+            button.setAccessibleName(hint)
+            header.addWidget(button)
+        self.zoom_out.clicked.connect(lambda: self.video.set_zoom(self.video.zoom / self.video.ZOOM_STEP))
+        self.zoom_in.clicked.connect(lambda: self.video.set_zoom(self.video.zoom * self.video.ZOOM_STEP))
+        self.fit_view.clicked.connect(lambda: self.video.set_zoom(1.0))
+        self.video.zoom_changed.connect(self._zoom_changed)
         self.edit = QPushButton("주차면 편집")
         self.edit.setEnabled(False)
         self.edit.clicked.connect(lambda: edit(camera))
         header.addWidget(self.edit)
         layout.addLayout(header)
-        self.video = Video()
         self.video.spot_clicked.connect(lambda identifier: self.spot_clicked.emit(camera, identifier))
         layout.addWidget(self.video, 1)
         self.counts = QLabel()
@@ -162,8 +273,20 @@ class CameraTile(QFrame):
     def set_pick_mode(self, enabled):
         if self.video.pick_mode != enabled:
             self.video.pick_mode = enabled
-            self.video.setCursor(Qt.CursorShape.CrossCursor if enabled else Qt.CursorShape.ArrowCursor)
+            self.video.press_position = None
+            self.video.update_cursor()
             self.video.update()
+
+    def _zoom_controls(self):
+        available = not self.video.image.isNull()
+        self.zoom_in.setEnabled(available and self.video.zoom < self.video.MAX_ZOOM)
+        self.zoom_out.setEnabled(available and self.video.zoom > 1)
+        self.fit_view.setEnabled(self.zoom_out.isEnabled())
+
+    def _zoom_changed(self, _zoom):
+        if self.latest_display is not None:
+            self.display(*self.latest_display)
+        self._zoom_controls()
 
     def waiting(self, message):
         self.edit.setEnabled(False)
@@ -172,7 +295,9 @@ class CameraTile(QFrame):
         self.key = message
         self.state.clear()
         self.counts.setText("빈자리 —     점유 —")
-        self.video.image = QImage()
+        self.latest_display = None
+        self.video.clear_view()
+        self._zoom_controls()
         self.video.spaces = []
         self.video.highlight_id = None
         self.video.valid_until = 0.0
@@ -181,26 +306,42 @@ class CameraTile(QFrame):
 
     def display(self, sample, result_pair, show_overlay, vehicles, highlight_id=None):
         self.edit.setEnabled(result_pair is not None)
+        self.latest_display = (sample, result_pair, show_overlay, vehicles, highlight_id)
         result = result_pair[1] if result_pair else None
         # A different camera may change this polygon's color between local frames.
         polygons = tuple((s["space_id"], s["state"], s["points"]) for s in result.spaces) if result else ()
-        key = (sample.number, result_pair[0] if result_pair else None, polygons, show_overlay, vehicles, highlight_id)
+        key = (sample.number, result_pair[0] if result_pair else None, polygons, show_overlay,
+               vehicles, highlight_id, self.video.zoom > 1)
         if key == self.key:
             return
         self.key = key
         self.state.setText(f"수신 중 · 프레임 {sample.number:,}")
         frame = sample.image
+        self.video.native_size = QSize(frame.shape[1], frame.shape[0])
         if result and show_overlay:
-            # Draw labels at the tile's display resolution so IDs remain legible.
-            width = min(frame.shape[1], max(480, self.video.width()))
-            height = max(1, round(width * frame.shape[0] / frame.shape[1]))
-            frame = cv2.resize(frame, (width, height), interpolation=cv2.INTER_AREA)
+            # Keep fit-view labels readable; zoom needs the original camera pixels.
+            if self.video.zoom == 1:
+                width = min(frame.shape[1], max(480, self.video.width()))
+                height = max(1, round(width * frame.shape[0] / frame.shape[1]))
+                frame = cv2.resize(frame, (width, height), interpolation=cv2.INTER_AREA)
             frame = result.render(frame, show_vehicles=vehicles)
         self.video.image = qimage(frame)
         self.video.spaces = result.spaces if result else []
         self.video.valid_until = min(sample.received, result_pair[0]) + FRAME_TIMEOUT if result_pair else 0.0
+        if self.video.zoom > 1 and highlight_id and highlight_id != self.video.highlight_id:
+            # Finding a spot from the vacancy list should also work after panning away.
+            target = self.video.image_rect()
+            for space in self.video.spaces:
+                if space["space_id"] == highlight_id:
+                    x, y = np.asarray(space["points"]).mean(axis=0)
+                    center = QPointF(target.left() + x * (target.width() - 1),
+                                     target.top() + y * (target.height() - 1))
+                    if not self.video.rect().contains(center.toPoint()):
+                        self.video.view_center = QPointF(x, y)
+                    break
         self.video.highlight_id = highlight_id
         self.video.overlay_shown = show_overlay
+        self._zoom_controls()
         self.video.update()
         if result is None:
             label = "빈자리 —     점유 —     ·     인식 대기"
@@ -283,6 +424,7 @@ class Window(QMainWindow):
         self.remembered = False
         self.pick_mode = None
         self.first_spot = None
+        self.second_spot = None
         self.vacancy_rows = ()
 
         content = QWidget()
@@ -369,10 +511,15 @@ class Window(QMainWindow):
         tools.addStretch()
         self.pick_link = QPushButton("클릭으로 연결")
         self.pick_unlink = QPushButton("연결 해제")
+        self.confirm_link = QPushButton("연결 확인")
+        self.confirm_link.setToolTip("선택한 두 주차면을 첫 번째 칸의 번호로 저장합니다.")
+        self.confirm_link.clicked.connect(self.confirm_spots)
         for mode, button in (("link", self.pick_link), ("unlink", self.pick_unlink)):
             button.setCheckable(True)
             button.clicked.connect(lambda checked, mode=mode: self.change_pick_mode(mode if checked else None))
             tools.addWidget(button)
+            if mode == "link":
+                tools.addWidget(self.confirm_link)
         self.link = QPushButton("자동 ID 연결")
         self.link.clicked.connect(lambda: self.session.command("link") if self.session else None)
         self.reset = QPushButton("주차면 다시 찾기")
@@ -420,7 +567,11 @@ class Window(QMainWindow):
     def _set_pick_mode(self, mode):
         self.pick_mode = mode
         self.first_spot = None
+        self.second_spot = None
         self.pick_link.setChecked(mode == "link")
+        self.pick_link.setText("연결 취소" if mode == "link" else "클릭으로 연결")
+        self.confirm_link.setVisible(mode == "link")
+        self.confirm_link.setEnabled(False)
         self.pick_unlink.setChecked(mode == "unlink")
         self.vacancies.setEnabled(mode is None)
         for tile in self.tiles.values():
@@ -437,8 +588,18 @@ class Window(QMainWindow):
             self.first_spot = (camera, identifier)
             self.refresh()
         else:
-            session.command("link_pair", *self.first_spot, camera, identifier)
-            self.change_pick_mode(None)
+            self.second_spot = (camera, identifier)
+            self.refresh()
+
+    def confirm_spots(self):
+        session = self.session
+        if not session or session.stop_event.is_set() or self.pick_mode != "link":
+            return
+        self.refresh()
+        if not self.confirm_link.isEnabled():
+            return
+        session.command("link_pair", *self.first_spot, *self.second_spot)
+        self.change_pick_mode(None)
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape and self.pick_mode:
@@ -576,10 +737,15 @@ class Window(QMainWindow):
             self._set_pick_mode(None)
         if self.first_spot and self.first_spot[1] not in names_by_camera.get(self.first_spot[0], ()):
             self.first_spot = None
+            self.second_spot = None
+        if self.second_spot and self.second_spot[1] not in names_by_camera.get(self.second_spot[0], ()):
+            self.second_spot = None
+        pair_selected = bool(self.first_spot and self.second_spot)
+        already_linked = pair_selected and self.first_spot[1] == self.second_spot[1]
+        self.confirm_link.setEnabled(self.pick_mode == "link" and ready and pair_selected and not already_linked)
         current = self.vacancies.currentItem()
         highlighted = current.data(Qt.ItemDataRole.UserRole) if current and not self.pick_mode else None
-        if self.first_spot:
-            highlighted = self.first_spot[1]
+        picked = dict(spot for spot in (self.first_spot, self.second_spot) if spot)
         online = 0
         for camera in session.cameras:
             tile = self.tiles[camera]
@@ -589,13 +755,22 @@ class Window(QMainWindow):
                 continue
             online += 1
             pair = results.get(camera)
-            tile.display(sample, pair, self.overlay.isChecked(), self.vehicles.isChecked(), highlight_id=highlighted)
+            tile.display(sample, pair, self.overlay.isChecked(), self.vehicles.isChecked(),
+                         highlight_id=picked.get(camera, highlighted))
         self.reset.setEnabled(bool(online))
         self.link.setEnabled(not self.pick_mode and online == len(session.cameras) and can_pick)
         self.online.setText(f"CCTV {online} / {len(session.cameras)}대 수신")
         self.status.setText("   ·   ".join(filter(None, [source_status, analysis_status])))
         if self.pick_mode == "unlink":
             message = "연결에서 뺄 CCTV의 주차면을 클릭하세요. 이 화면의 칸에 새 번호가 붙습니다. (Esc로 취소)"
+        elif pair_selected:
+            cam1, id1 = self.first_spot
+            cam2, id2 = self.second_spot
+            pair_label = f"CCTV {cam1} [{id1}] ↔ CCTV {cam2} [{id2}]"
+            if already_linked:
+                message = f"{pair_label} · 이미 같은 자리입니다. 다른 칸을 선택하거나 취소하세요."
+            else:
+                message = f"{pair_label} · 맞으면 ‘연결 확인’을 누르세요. 다른 칸을 누르면 선택이 바뀝니다."
         elif self.first_spot:
             camera, name = self.first_spot
             message = f"CCTV {camera}의 {name} 선택됨 · 다른 CCTV에서 같은 자리를 클릭하세요. (Esc로 취소)"
