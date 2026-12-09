@@ -23,6 +23,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from auto_ids import assign_ids
+from ground_map import match_calibrated, match_seeded
 from parking.perception.layouts import assign_class_names
 from parking.perception.live import COLORS, VEHICLE_WEIGHTS, LiveDetector, space_polygons
 from parking.perception.occupancy import OccupancyFilter, assign_occupancy
@@ -202,7 +203,10 @@ class ParkingAnalyzer:
             result[camera] = CameraAnalysis(states, boxes, width, height)
         return result
 
-    def link_ids(self, frames: dict[int, np.ndarray]) -> tuple[int, int]:
+    def link_ids(self, frames: dict[int, np.ndarray], history=None) -> tuple[int, int]:
+        return self._match_images(frames, history)
+
+    def _match_images(self, frames, history, *, proposals_only=False):
         """Match on raw views in pixels, retaining normalized layout geometry for rendering."""
         cameras = sorted(c for c in frames if self._layouts.get(c))
         if len(cameras) < 2:
@@ -215,18 +219,55 @@ class ParkingAnalyzer:
             scale = [frame.shape[1], frame.shape[0]]
             pixel_layouts.append([{"points": (np.asarray(s["points"]) * scale).tolist()}
                                   for s in self._layouts[camera]])
-        mapped, links, aligned = assign_ids(images, pixel_layouts)
+        samples = [history.get(c, []) for c in cameras] if history is not None else None
+        mapped, links, aligned = assign_ids(
+            images, pixel_layouts, samples,
+            detect_vehicles=lambda views: self._detector.predict_views(views, "coco"),
+        )
+        if proposals_only:
+            updates, changes = self._apply_matched_ids(cameras, mapped, apply=False)
+            return updates, changes, aligned
         if not links:
             return 0, aligned
         return self._apply_matched_ids(cameras, mapped), aligned
 
-    def _apply_matched_ids(self, cameras, mapped) -> int:
+    def ground_proposals(self, frames, history, calibration_config):
+        if not calibration_config:
+            return self._match_images(frames, history, proposals_only=True)
+        cameras = (1, 2, 3, 4)
+        mapped, _ = match_calibrated(
+            PROJECT / "configs" / calibration_config,
+            [frames[c] for c in cameras],
+            [self.layout(c) for c in cameras],
+        )
+        updates, links = self._apply_matched_ids(cameras, mapped, apply=False)
+        return updates, links, 6
+
+    def seeded_ground_proposals(self, selected, frames, calibration_config=None):
+        cameras = tuple(sorted(selected))
+        layouts = [self.layout(c) for c in cameras]
+        indices = [next(i for i, space in enumerate(layout) if space["space_id"] == selected[c])
+                   for c, layout in zip(cameras, layouts)]
+        if calibration_config:
+            calibrated, _ = match_calibrated(PROJECT / "configs" / calibration_config,
+                                             [frames[c] for c in cameras], layouts, cameras)
+            anchor_ids = {matches[index]["space_id"] for matches, index in zip(calibrated, indices)}
+            if len(anchor_ids) == 1:
+                updates, links = self._apply_matched_ids(cameras, calibrated, apply=False)
+                return updates, links, len(cameras) * (len(cameras) - 1) // 2
+        mapped, aligned = match_seeded(layouts, indices)
+        updates, links = self._apply_matched_ids(cameras, mapped, apply=False)
+        return updates, links, aligned
+
+    def _apply_matched_ids(self, cameras, mapped, *, apply=True):
         proposals = defaultdict(list)
         owners = defaultdict(set)
+        for camera, spaces in self._layouts.items():
+            for space in spaces:
+                owners[space["space_id"]].add(camera)
         for camera, matches in zip(cameras, mapped, strict=True):
             for index, (space, match) in enumerate(zip(self._layouts[camera], matches, strict=True)):
                 identifier = space["space_id"]
-                owners[identifier].add(camera)
                 proposals[match["space_id"]].append((camera, index, identifier))
 
         # An established shared name takes precedence over a new geometric match.
@@ -261,6 +302,8 @@ class ParkingAnalyzer:
                 if camera not in updates:
                     updates[camera] = self.layout(camera)
                 updates[camera][index]["space_id"] = target
+        if not apply:
+            return updates, links
         for camera, layout in updates.items():
             self.set_layout(camera, layout)
         return links

@@ -19,12 +19,13 @@ import numpy as np
 from PyQt6.QtCore import QPointF, QRect, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPolygonF
 from PyQt6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QGridLayout,
-    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton,
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QGridLayout,
+    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QProgressDialog, QPushButton,
     QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 
 from profiles import load_model_name, load_urls, save_model_name, save_urls
+from ground_map import merge_review_slots
 from layout_editor import LayoutEditor
 from parking.app.annotator.canvas import Canvas
 from recognition import DEFAULT_MODEL, available_models
@@ -430,6 +431,7 @@ class Window(QMainWindow):
         self.remembered = False
         self.pick_mode = None
         self.selected_spots = {}
+        self.ground_progress = None
         self.vacancy_rows = ()
 
         content = QWidget()
@@ -532,6 +534,10 @@ class Window(QMainWindow):
         self.reset = QPushButton("주차면 다시 찾기")
         self.reset.clicked.connect(self.rediscover)
         tools.addWidget(self.link)
+        self.ground_link = QPushButton("공통 지도 자동 연결")
+        self.ground_link.setToolTip("각 화면에서 같은 기준 주차면을 하나씩 고른 뒤 다른 칸의 연결 후보를 찾습니다.")
+        self.ground_link.clicked.connect(self.select_ground_seed)
+        tools.addWidget(self.ground_link)
         tools.addWidget(self.reset)
         page.addLayout(tools)
         self.note = QLabel(MONITOR_NOTE)
@@ -565,6 +571,7 @@ class Window(QMainWindow):
         self.models.setEnabled(bool(self.models.count()) and not (running and self.disconnecting))
         self.reset.setEnabled(False)
         self.link.setEnabled(False)
+        self.ground_link.setEnabled(False)
         self.pick_link.setEnabled(False)
         self.pick_unlink.setEnabled(False)
 
@@ -667,11 +674,21 @@ class Window(QMainWindow):
     def choose_recording(self):
         choices = {f"{name} · {paths[0].parent.name}": paths
                    for name, paths in recordings(PROJECT / "data" / "observe" / "carla")}
-        if not choices:
-            QMessageBox.information(self, "녹화본 재생", "재생할 CCTV 4대 녹화 세트가 없습니다.")
+        custom = "내 CCTV 녹화 파일 선택…"
+        options = [*choices, custom]
+        name, accepted = QInputDialog.getItem(self, "녹화본 재생", "주차장 녹화본", options, editable=False)
+        if not accepted:
             return
-        name, accepted = QInputDialog.getItem(self, "녹화본 재생", "주차장 녹화본", list(choices), editable=False)
-        if accepted:
+        if name == custom:
+            paths, _ = QFileDialog.getOpenFileNames(self, "같은 시각에 촬영한 CCTV 녹화 2~4개 선택",
+                                                    str(PROJECT), "영상 (*.mp4 *.mkv *.avi *.mov)")
+            if not paths:
+                return
+            if not 2 <= len(paths) <= 4:
+                QMessageBox.information(self, "녹화본 재생", "영상 파일을 2~4개 선택해 주세요.")
+                return
+            self.start(None, recording=tuple(sorted(map(Path, paths))))
+        else:
             self.start(None, recording=choices[name])
 
     def start(self, urls, *, recording=None):
@@ -702,11 +719,15 @@ class Window(QMainWindow):
         now = time.monotonic()
         frames, results, source_status, analysis_status, notice, states = session.monitor_snapshot(now)
         if session.stop_event.is_set():
+            if self.ground_progress is not None:
+                self.ground_progress.close()
+                self.ground_progress = None
             self.status.setText(source_status if not self.disconnecting else "연결 종료 중…")
             self.online.clear()
             self.lot_counts.setText("전체 주차면 —")
             self.reset.setEnabled(False)
             self.link.setEnabled(False)
+            self.ground_link.setEnabled(False)
             self.pick_link.setEnabled(False)
             self.pick_unlink.setEnabled(False)
             if self.pick_mode:
@@ -771,6 +792,7 @@ class Window(QMainWindow):
                          highlight_id=self.selected_spots.get(camera, highlighted))
         self.reset.setEnabled(bool(online))
         self.link.setEnabled(not self.pick_mode and online == len(session.cameras) and can_pick)
+        self.ground_link.setEnabled(not self.pick_mode and ready and can_pick)
         self.online.setText(f"CCTV {online} / {len(session.cameras)}대 수신")
         self.status.setText("   ·   ".join(filter(None, [source_status, analysis_status])))
         if self.pick_mode == "unlink":
@@ -787,6 +809,172 @@ class Window(QMainWindow):
         else:
             message = notice or MONITOR_NOTE
         self.note.setText(message)
+        if self.ground_progress is not None and not session.link_pending:
+            self.ground_progress.close()
+            self.ground_progress = None
+            preview = session.take_ground_preview()
+            if preview is not None and preview[0] == session.profile:
+                self.show_ground_preview(session, preview)
+            else:
+                message = session.snapshot()[-1]
+                QMessageBox.information(self, "공통 지도 비교 결과",
+                                        message or "연결할 주차면 후보를 찾지 못했습니다.")
+
+    def select_ground_seed(self):
+        session = self.session
+        if not session or session.link_pending:
+            return
+        frames, results, *_ = session.monitor_snapshot()
+        cameras = [c for c in sorted(results) if results[c][1].spaces]
+        if len(cameras) < 2:
+            return
+        profile = session.profile
+        images = {c: frames[c].image for c in cameras}
+        originals = {c: [{"space_id": s["space_id"], "points": s["points"]}
+                         for s in results[c][1].spaces] for c in cameras}
+        dialog = QDialog(self)
+        dialog.setWindowTitle("공통 지도 · 같은 기준 주차면 선택")
+        available = self.screen().availableGeometry().size()
+        dialog.resize(min(1150, available.width() - 60), min(780, available.height() - 80))
+        layout = QVBoxLayout(dialog)
+        hint = QLabel("정지된 화면마다 같은 실제 주차면을 하나씩 클릭하세요. 기준 칸이 안 보이는 화면은 건너뛸 수 있습니다.")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        grid = QGridLayout()
+        layout.addLayout(grid, 1)
+        selected = {}
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        proceed = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        proceed.setText("이 칸을 기준으로 비교")
+        proceed.setEnabled(False)
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("취소")
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+
+        def pick(camera, identifier, view):
+            if selected.get(camera) == identifier:
+                selected.pop(camera)
+            else:
+                selected[camera] = identifier
+            view.highlight_id = selected.get(camera)
+            view.update()
+            proceed.setEnabled(len(selected) >= 2)
+            choices = ", ".join(f"CCTV {c} · {name}" for c, name in sorted(selected.items()))
+            hint.setText(choices or "각 화면에서 같은 기준 주차면을 클릭하세요.")
+
+        for index, camera in enumerate(cameras):
+            panel = QVBoxLayout()
+            panel.addWidget(QLabel(f"CCTV {camera}"))
+            view = Video()
+            view.image = qimage(images[camera])
+            view.spaces = originals[camera]
+            view.pick_mode = True
+            view.valid_until = float("inf")
+            view.update_cursor()
+            view.spot_clicked.connect(lambda identifier, c=camera, v=view: pick(c, identifier, v))
+            panel.addWidget(view, 1)
+            grid.addLayout(panel, index // 2, index % 2)
+        layout.addWidget(buttons)
+        if dialog.exec() == QDialog.DialogCode.Accepted and self.session is session and not session.stop_event.is_set():
+            session.command("link_ground_map", profile, originals, images, selected.copy())
+            progress = QProgressDialog("기준 주차면과 주변 칸을 비교하고 있습니다…", "", 0, 0, self)
+            progress.setWindowTitle("공통 지도 비교 중")
+            progress.setCancelButton(None)
+            progress.setWindowModality(Qt.WindowModality.WindowModal)
+            progress.setMinimumDuration(0)
+            progress.show()
+            self.ground_progress = progress
+
+    def show_ground_preview(self, session, preview):
+        profile, originals, updated, links, aligned, frames = preview
+        names = {new["space_id"] for c, spaces in updated.items()
+                 for old, new in zip(originals[c], spaces) if old["space_id"] != new["space_id"]}
+        dialog = QDialog(self)
+        dialog.setWindowTitle("공통 지도 · 주차면 연결 확인")
+        layout = QVBoxLayout(dialog)
+        summary = QLabel(f"정렬된 CCTV 조합 {aligned}쌍 · 새 연결 {links}건")
+        layout.addWidget(summary)
+        hint = QLabel("놓친 연결은 서로 다른 화면에서 같은 칸을 클릭한 뒤 ‘선택한 칸 묶기’를 누르세요.")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        grid = QGridLayout()
+        layout.addLayout(grid, 1)
+        available = self.screen().availableGeometry().size()
+        dialog.resize(min(1160, available.width() - 60), min(760, available.height() - 100))
+        proposed = {**originals, **updated}
+        selected = {}
+        views = {}
+        merge = QPushButton("선택한 칸 묶기")
+        merge.setEnabled(False)
+
+        def pick(camera, identifier):
+            if selected.get(camera) == identifier:
+                selected.pop(camera)
+            else:
+                selected[camera] = identifier
+            views[camera].highlight_id = selected.get(camera)
+            views[camera].update()
+            merge.setEnabled(len(set(selected.values())) >= 2)
+            hint.setText(", ".join(f"CCTV {c} · {name}" for c, name in selected.items())
+                         or "서로 다른 화면에서 같은 칸을 선택하세요.")
+
+        def render():
+            for camera, view in views.items():
+                image = qimage(frames[camera])
+                painter = QPainter(image)
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                painter.setPen(QPen(QColor("#ffda37"), 3))
+                for slot in proposed[camera]:
+                    if slot["space_id"] not in names:
+                        continue
+                    polygon = QPolygonF([QPointF(x * image.width(), y * image.height()) for x, y in slot["points"]])
+                    painter.drawPolygon(polygon)
+                    painter.drawText(polygon.boundingRect().center(), slot["space_id"])
+                painter.end()
+                view.spaces = proposed[camera]
+                view.image = image
+                view.highlight_id = None
+                view.update()
+
+        def merge_picks():
+            nonlocal links
+            try:
+                target, changes, added = merge_review_slots(proposed, selected)
+            except ValueError as exc:
+                hint.setText(str(exc))
+                return
+            proposed.update(changes)
+            updated.update(changes)
+            names.add(target)
+            links += added
+            selected.clear()
+            merge.setEnabled(False)
+            summary.setText(f"정렬된 CCTV 조합 {aligned}쌍 · 새 연결 {links}건")
+            hint.setText(f"{target}으로 묶었습니다. 다음 칸을 선택하거나 저장하세요.")
+            render()
+
+        merge.clicked.connect(merge_picks)
+        for index, (camera, frame) in enumerate(sorted(frames.items())):
+            panel = QVBoxLayout()
+            panel.addWidget(QLabel(f"CCTV {camera}"))
+            view = Video()
+            view.pick_mode = True
+            view.valid_until = float("inf")
+            view.update_cursor()
+            view.spot_clicked.connect(lambda identifier, c=camera: pick(c, identifier))
+            views[camera] = view
+            panel.addWidget(view, 1)
+            grid.addLayout(panel, index // 2, index % 2)
+        render()
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Save).setText("연결 확인 및 저장")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("취소")
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        buttons.addButton(merge, QDialogButtonBox.ButtonRole.ActionRole)
+        layout.addWidget(buttons)
+        if dialog.exec() == QDialog.DialogCode.Accepted and self.session is session and not session.stop_event.is_set():
+            session.command("confirm_ground_map", profile, originals, updated, links)
 
     def toggle_vehicles(self, enabled):
         self.vehicles.setText("차량 인식 켜짐" if enabled else "차량 인식 꺼짐")
