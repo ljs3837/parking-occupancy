@@ -1,0 +1,114 @@
+{
+  "scenario": "unseen_evaluation",
+  "display_name": "공원옆주차장",
+  "map": "Town02_Opt",
+  "ground_z": 0.774068295955658,
+  "cameras": [
+    {
+      "name": "CAM01",
+      "location": [
+        5.836992043623395,
+        205.90598953142722,
+        10.274068295955658
+      ],
+      "look_at": [
+        26,
+        219,
+        0.9740682959556579
+      ]
+    },
+    {
+      "name": "CAM02",
+      "location": [
+        39.09401046857279,
+        198.8369920436234,
+        10.774068295955658
+      ],
+      "look_at": [
+        26,
+        219,
+        0.9740682959556579
+      ]
+    },
+    {
+      "name": "CAM03",
+      "location": [
+        46.1630079563766,
+        232.09401046857278,
+        10.274068295955658
+      ],
+      "look_at": [
+        26,
+        219,
+        0.9740682959556579
+      ]
+    },
+    {
+      "name": "CAM04",
+      "location": [
+        12.905989531427212,
+        239.1630079563766,
+        10.774068295955658
+      ],
+      "look_at": [
+        26,
+        219,
+        0.9740682959556579
+      ]
+    }
+  ],
+  "horizontal_fov": 76,
+  "clusters": [
+    {
+      "name": "row1",
+      "count": 8,
+      "first_bay": [
+        20.212353764143597,
+        230.24914001373338
+      ],
+      "yaw": 168,
+      "spacing": 2.8,
+      "length": 5.2
+    },
+    {
+      "name": "row2",
+      "count": 8,
+      "first_bay": [
+        31.787646235856403,
+        207.75085998626662
+      ],
+      "yaw": -12,
+      "spacing": 2.8,
+      "length": 5.2
+    }
+  ],
+  "intended_use": "test_only",
+  "test_site": {
+    "key": "park",
+    "name": "공원옆주차장",
+    "map": "Town02_Opt",
+    "center": [
+      26,
+      219
+    ],
+    "angle": -12,
+    "per_row": 8
+  },
+  "construction": "New parking layout on a separately located CARLA plot; scoped native objects hidden during capture",
+  "moving_vehicles": false,
+  "parked_vehicle_count": 5,
+  "hidden_native_objects": 100,
+  "carla_version": "0.9.16",
+  "width": 640,
+  "height": 360,
+  "fps": 15,
+  "frames": 1800,
+  "first_frame": 52781,
+  "last_frame": 54580,
+  "videos": {
+    "CAM01": "공원옆주차장1.mp4",
+    "CAM02": "공원옆주차장2.mp4",
+    "CAM03": "공원옆주차장3.mp4",
+    "CAM04": "공원옆주차장4.mp4"
+  }
+}
