@@ -11,6 +11,7 @@ import hashlib
 from profiles import load_layouts, model_profile_id, profile_id, save_layouts
 from recognition import DEFAULT_MODEL, ParkingAnalyzer, _clean_layout
 from sources import run_carla, run_cctv, run_recording
+from ground_map import calibrated_recording
 
 
 FRAME_TIMEOUT = 5.0
@@ -27,7 +28,8 @@ class Session:
     def __init__(self, urls=None, model_name=DEFAULT_MODEL, *, recording=None):
         self.urls = urls
         self.recording = recording
-        self.cameras = tuple(sorted(urls)) if urls is not None else (1, 2, 3, 4)
+        self.ground_config = calibrated_recording(recording)
+        self.cameras = tuple(sorted(urls)) if urls is not None else tuple(range(1, (len(recording) if recording else 4) + 1))
         self.source_profile = profile_id(urls)
         if recording:
             identity = "\n".join(str(path.resolve()) for path in recording)
@@ -37,10 +39,12 @@ class Session:
         self.stop_event = threading.Event()
         self.lock = threading.Lock()
         self.frames = {}
+        self.calibration_frames = {}
         self.results = {}
         self.space_ids = {}
         self.commands = deque([("model", (model_name,))])
         self._pending_link_count = 0
+        self._ground_preview = None
         self.vehicles = True
         self.source_status = "연결 준비 중"
         self.analysis_status = ""
@@ -100,10 +104,21 @@ class Session:
 
     def command(self, action, *args):
         with self.lock:
-            if action in ("link_spots", "unlink_spot"):
+            if action in ("link_spots", "unlink_spot", "link_ground_map", "confirm_ground_map"):
                 self._pending_link_count += 1
-                self.notice = "주차면 연결 저장 중…" if action == "link_spots" else "주차면 연결 해제 중…"
+                self.notice = {
+                    "link_spots": "주차면 연결 저장 중…",
+                    "unlink_spot": "주차면 연결 해제 중…",
+                    "link_ground_map": "공통 바닥 정렬을 확인하는 중…",
+                    "confirm_ground_map": "공통 주차면 번호를 저장하는 중…",
+                }[action]
             self.commands.append((action, args))
+
+    def take_ground_preview(self):
+        with self.lock:
+            preview = self._ground_preview
+            self._ground_preview = None
+            return preview
 
     def enable_vehicles(self, enabled):
         with self.lock:
@@ -130,6 +145,9 @@ class Session:
         with self.lock:
             for camera, image in images.items():
                 self.frames[camera] = Sample(number, now, image)
+                history = self.calibration_frames.setdefault(camera, deque(maxlen=5))
+                if not history or now - history[-1].received >= 2:
+                    history.append(self.frames[camera])
 
     def _on_status(self, message):
         with self.lock:
@@ -164,10 +182,58 @@ class Session:
             analyzer.set_layout(camera, spaces)
             saved[camera] = analyzer.layout(camera)
             message = f"CCTV {camera} 주차면을 저장했습니다."
+        elif action == "link_ground_map":
+            if args:
+                requested, originals, images, selected = args
+                if (requested != profile or len(selected) < 2
+                        or any(analyzer.layout(c) != originals[c] for c in selected)):
+                    raise ValueError("주차면 설정이 바뀌었습니다. 기준 주차면을 다시 선택하세요.")
+                updated, links, aligned = analyzer.seeded_ground_proposals(selected, images, self.ground_config)
+                if not links:
+                    return "새로 연결할 주차면이 없습니다. 이미 연결된 번호를 확인해 주세요."
+                with self.lock:
+                    if self.profile == profile:
+                        self._ground_preview = (profile, originals, updated, links, aligned, images)
+                return ("기준 칸과 주변 주차면 후보를 찾았습니다." if aligned else
+                        "주변 정렬이 불확실해 선택한 기준 칸만 제안합니다.")
+            frames = {c: image for c, image in frames.items() if analyzer.layout(c)}
+            if len(frames) < 2 or (self.ground_config and len(frames) != 4):
+                return "주차면이 표시된 CCTV 영상이 더 필요합니다."
+            with self.lock:
+                history = {c: [sample.image for sample in samples]
+                           for c, samples in self.calibration_frames.items()}
+            if not self.ground_config and sum(len(history.get(c, ())) >= 3 for c in frames) < 2:
+                return "영상이 충분히 쌓인 뒤 공통 지도 자동 연결을 다시 눌러 주세요."
+            updated, links, aligned = analyzer.ground_proposals(frames, history, self.ground_config)
+            if not aligned:
+                return "공통 바닥 정렬을 검증하지 못했습니다. 영상이 더 쌓인 뒤 다시 시도하거나 클릭으로 연결하세요."
+            if not links:
+                return "공통 지도로 새로 연결할 주차면이 없습니다."
+            originals = {c: analyzer.layout(c) for c in frames}
+            with self.lock:
+                if self.profile == profile:
+                    self._ground_preview = (profile, originals, updated, links, aligned, frames)
+            return "공통 주차면 후보를 찾았습니다. 미리보기에서 확인해 주세요."
+        elif action == "confirm_ground_map":
+            requested, originals, updated, links = args
+            if requested != profile or any(analyzer.layout(c) != slots for c, slots in originals.items()):
+                raise ValueError("주차면 설정이 바뀌었습니다. 공통 지도 비교를 다시 실행하세요.")
+            save_layouts(profile, saved | updated)
+            for c, layout in updated.items():
+                analyzer.set_layout(c, layout)
+            saved.update(updated)
+            return f"공통 바닥 좌표로 주차면 연결 {links}건을 저장했습니다."
         elif action == "link":
             if set(frames) != set(self.cameras):
                 raise ValueError("모든 CCTV의 영상이 들어오면 같은 주차면을 연결할 수 있습니다.")
-            links, _ = analyzer.link_ids(frames)
+            with self.lock:
+                history = {c: [sample.image for sample in samples]
+                           for c, samples in self.calibration_frames.items()}
+            if sum(len(history.get(c, ())) >= 3 for c in frames) < 2:
+                return "영상이 충분히 쌓인 뒤 자동 ID 연결을 다시 눌러 주세요."
+            links, aligned = analyzer.link_ids(frames, history)
+            if not aligned:
+                return "자동 정렬을 검증하지 못했습니다. 영상이 더 쌓인 뒤 다시 시도하거나 클릭으로 연결하세요."
             if not links:
                 return "새로 연결할 주차면을 찾지 못했습니다. 주차면 편집에서 같은 칸에 같은 번호를 지정할 수 있습니다."
             saved.update({c: analyzer.layout(c) for c in self.cameras if analyzer.has_layout(c)})
@@ -302,7 +368,7 @@ class Session:
                     if self.model_name == active_name and analyzer is not None:
                         self.space_ids = {c: tuple(s["space_id"] for s in analyzer.layout(c))
                                           for c in self.cameras if analyzer.has_layout(c)}
-                    if action in ("link_spots", "unlink_spot"):
+                    if action in ("link_spots", "unlink_spot", "confirm_ground_map"):
                         # The click commands only rename polygons. Keep the same
                         # observations available even when no new frame has arrived.
                         for c, (stamp, result) in list(self.results.items()):
@@ -312,6 +378,8 @@ class Session:
                             elif any(name != s["space_id"] for name, s in zip(names, result.spaces)):
                                 spaces = [{**s, "space_id": name} for name, s in zip(names, result.spaces)]
                                 self.results[c] = (stamp, replace(result, spaces=spaces))
+                        self._pending_link_count -= 1
+                    elif action == "link_ground_map":
                         self._pending_link_count -= 1
                     else:
                         self.results.clear()

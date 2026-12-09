@@ -151,7 +151,7 @@ def recordings(root):
 
 
 def run_recording(paths, on_frames, on_status, stop_event):
-    """Play four views in lockstep and loop the recording as a group."""
+    """Play synchronized views in lockstep and loop their shared duration."""
     import cv2
 
     with ExitStack() as cleanup:
@@ -165,12 +165,12 @@ def run_recording(paths, on_frames, on_status, stop_event):
         rates = [capture.get(cv2.CAP_PROP_FPS) for capture in captures]
         lengths = [int(capture.get(cv2.CAP_PROP_FRAME_COUNT)) for capture in captures]
         fps = rates[0]
-        if fps <= 0 or any(abs(rate - fps) > .01 for rate in rates) or min(lengths) <= 0 or len(set(lengths)) != 1:
-            raise RuntimeError("CCTV 4대의 영상 길이와 프레임률이 일치해야 합니다.")
+        if fps <= 0 or any(abs(rate - fps) > .01 for rate in rates) or min(lengths) <= 0:
+            raise RuntimeError("CCTV 녹화본의 프레임률이 같아야 하며 각 파일에 영상이 있어야 합니다.")
         number = 0
-        on_status("CCTV 녹화본 4대 동시 재생 · 반복")
+        on_status(f"CCTV 녹화본 {len(captures)}대 동시 재생 · 반복")
         while not stop_event.is_set():
-            for _ in range(lengths[0]):
+            for _ in range(min(lengths)):
                 if stop_event.is_set():
                     return
                 start = time.monotonic()
