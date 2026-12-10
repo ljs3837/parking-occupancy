@@ -285,9 +285,13 @@ class AnnotatorPage(QWidget):
         QShortcut(QKeySequence("Ctrl+Y"), self, activated=self._redo)
 
     def eventFilter(self, watched, event):
-        if event.type() == QEvent.Type.KeyPress and self._mac_plain_shortcut(event):
-            return True
-        return super().eventFilter(watched, event)
+        # 앱 전체에 건 필터라 이 페이지가 지워진 뒤에도 불릴 수 있다. 그때 예외가 나면 PyQt가 앱을 죽인다.
+        try:
+            if event.type() == QEvent.Type.KeyPress and self._mac_plain_shortcut(event):
+                return True
+            return super().eventFilter(watched, event)
+        except RuntimeError:
+            return False
 
     def _mac_plain_shortcut(self, event) -> bool:
         if not self.isVisible() or event.isAutoRepeat():

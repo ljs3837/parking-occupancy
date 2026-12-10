@@ -8,7 +8,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PyQt6.QtCore import Qt, QThread, pyqtSignal
+from PyQt6.QtCore import QSignalBlocker, Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QColor, QImage, QPixmap
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -39,6 +39,7 @@ from parking.perception.layouts import (
     is_layout_confirmed,
     load_layout_for_video,
     save_layout,
+    space_name_prefix,
     spaces_from_polygons,
     stream_id_from_video,
 )
@@ -144,7 +145,7 @@ def capture_layout_from_video(video_path: str) -> tuple[str, Path, int]:
         boxes = DETECTOR.predict_spaces(frame)
         polygons = space_polygons(frame, boxes)
         stream_id = stream_id_from_video(video_path)
-        spaces = assign_class_names(spaces_from_polygons(polygons), stream_id)
+        spaces = assign_class_names(spaces_from_polygons(polygons), space_name_prefix(video_path))
     finally:
         DETECTOR.unload_space_model()
     if not spaces:
@@ -332,6 +333,11 @@ BADGE_STYLE = {
 def _badge(label: QLabel, kind: str, text: str) -> None:
     label.setText(text)
     label.setStyleSheet(f"{BADGE_STYLE[kind]}border-radius:9px;padding:1px 8px;font-size:11px;font-weight:600;")
+
+
+# 영상 목록 폴더 줄에 그 폴더 영상 경로들을 담는 자리.
+GROUP_ROLE = Qt.ItemDataRole.UserRole + 1
+MAX_TILES = 9
 
 
 def video_group(path: Path) -> str:
@@ -629,7 +635,7 @@ class MonitorPage(QWidget):
         bar.addWidget(_divider())
         bar.addWidget(QLabel("화면 수"))
         self.count = QSpinBox()
-        self.count.setRange(1, 9)
+        self.count.setRange(1, MAX_TILES)
         self.count.setValue(4)
         self.count.setToolTip("바꾸면 바로 적용됩니다. 넣어 둔 영상은 앞 화면부터 유지됩니다.")
         self.count.valueChanged.connect(self.apply_count)
@@ -755,7 +761,12 @@ class MonitorPage(QWidget):
         name_row.addWidget(self.name_btn, 1)
         name_row.addWidget(self.delete_btn)
         box.addLayout(name_row)
-        box.addWidget(_hint("이름은 확정할 때 ‘카메라번호-순번’(예: 1-3)으로 붙습니다. 새로 그린 칸도 다음 번호를 받습니다."))
+        self.delete_all_btn = QPushButton("칸 전체 삭제")
+        self.delete_all_btn.setObjectName("dangerBtn")
+        self.delete_all_btn.setToolTip("이 화면의 확정한 칸을 모두 지우고 미확정으로 되돌립니다. 지우기 전에 한 번 더 묻습니다.")
+        self.delete_all_btn.clicked.connect(self.delete_all_spaces)
+        box.addWidget(self.delete_all_btn)
+        box.addWidget(_hint("이름은 확정할 때 ‘영상 파일 이름-순번’(예: 1-3)으로 붙습니다. 새로 그린 칸도 다음 번호를 받습니다."))
         side_layout.addWidget(card, 2)
 
         side_scroll = QScrollArea()
@@ -853,7 +864,8 @@ class MonitorPage(QWidget):
         if not editing:
             return
         for widget in (
-            self.layout_btn, self.edit_btn, self.space_list, self.space_name, self.name_btn, self.delete_btn
+            self.layout_btn, self.edit_btn, self.space_list, self.space_name, self.name_btn, self.delete_btn,
+            self.delete_all_btn,
         ):
             widget.setEnabled(False)
         self.guide.setText(
@@ -881,24 +893,29 @@ class MonitorPage(QWidget):
     def refresh_videos(self):
         self.video_list.clear()
         videos = list_videos()
-        group = None
+        # 경로 정렬 순서대로 두되, 같은 폴더 영상은 한 묶음으로 모은다.
+        groups: dict[str, list[Path]] = {}
         for path in videos:
-            name = video_group(path)
-            if name != group:
-                group = name
-                header = QListWidgetItem(name)
-                header.setFlags(Qt.ItemFlag.NoItemFlags)
-                font = header.font()
-                font.setBold(True)
-                header.setFont(font)
-                header.setForeground(QColor("#2ec4b6"))
-                self.video_list.addItem(header)
-            item = QListWidgetItem(f"   {path.name}")
-            item.setData(Qt.ItemDataRole.UserRole, str(path))
-            item.setToolTip(path.relative_to(OBSERVE_DIR).as_posix())
-            self.video_list.addItem(item)
+            groups.setdefault(video_group(path), []).append(path)
+        for name, paths in groups.items():
+            header = QListWidgetItem(f"▸ {name}  ({len(paths)})")
+            header.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            header.setData(GROUP_ROLE, [str(path) for path in paths])
+            header.setToolTip("클릭하면 이 폴더 영상을 화면에 전부 넣습니다")
+            font = header.font()
+            font.setBold(True)
+            header.setFont(font)
+            header.setForeground(QColor("#2ec4b6"))
+            self.video_list.addItem(header)
+            for path in paths:
+                item = QListWidgetItem(f"   {path.name}")
+                item.setData(Qt.ItemDataRole.UserRole, str(path))
+                item.setToolTip(path.relative_to(OBSERVE_DIR).as_posix())
+                self.video_list.addItem(item)
         if videos:
-            self.video_hint.setText(f"{len(videos)}개 · 클릭하면 선택한 화면에 넣습니다")
+            self.video_hint.setText(
+                f"{len(videos)}개 · 영상 클릭: 선택한 화면에 넣기 · 폴더 이름 클릭: 폴더 영상 전부 넣기"
+            )
         else:
             self.video_hint.setText(f"영상이 없습니다. {OBSERVE_DIR} 에 넣어 주세요.")
 
@@ -956,7 +973,9 @@ class MonitorPage(QWidget):
             )
         self.layout_btn.setEnabled(has_video)
         self.layout_btn.setText("주차칸 다시 확정" if confirmed else "주차칸 확정")
-        for widget in (self.edit_btn, self.space_list, self.space_name, self.name_btn, self.delete_btn):
+        for widget in (
+            self.edit_btn, self.space_list, self.space_name, self.name_btn, self.delete_btn, self.delete_all_btn
+        ):
             widget.setEnabled(confirmed)
         self._lock_for_edit(self._editing_tile() is not None)
 
@@ -1016,22 +1035,50 @@ class MonitorPage(QWidget):
             if tile.worker and tile.worker.isRunning():
                 tile.worker.request_reload()
         else:
-            delete_layout(stream_id)
-            self._tile_states.pop(tile.index, None)
-            self._tile_counts.pop(tile.index, None)
-            if tile.worker and tile.worker.isRunning():
-                tile.worker.request_reload()
-            else:
-                tile.set_video(tile.path)
-            merged = merge_space_states(self._tile_states)
-            self.total_free.setText(
-                f"전체 여유 {merged['free']}/{merged['total']} · 점유 {merged['occupied']}"
-            )
+            self._clear_layout(tile)
         self._reload_space_list()
         # 연달아 지울 수 있게 지운 자리의 다음 칸을 고른다.
         if self.space_list.count():
             self.space_list.setCurrentRow(min(index, self.space_list.count() - 1))
         self.status_message.emit(f"칸 {removed} 삭제")
+
+    def _clear_layout(self, tile: CameraTile) -> None:
+        """확정 레이아웃 파일을 지우고 화면을 미확정 상태로 돌린다."""
+        delete_layout(stream_id_from_video(tile.path))
+        self._tile_states.pop(tile.index, None)
+        self._tile_counts.pop(tile.index, None)
+        if tile.worker and tile.worker.isRunning():
+            tile.worker.request_reload()
+        else:
+            tile.set_video(tile.path)
+        tile.refresh_badge()
+        if self._tile_states:
+            merged = merge_space_states(self._tile_states)
+            self.total_free.setText(
+                f"전체 여유 {merged['free']}/{merged['total']} · 점유 {merged['occupied']}"
+            )
+        else:
+            self.total_free.setText("전체 여유 —")
+
+    def delete_all_spaces(self):
+        tile = self._selected_tile()
+        if tile is None or not tile.path or not is_layout_confirmed(tile.path):
+            self.status_message.emit("지울 확정 칸이 없습니다")
+            return
+        _stream_id, spaces = load_layout_for_video(tile.path, confirmed_only=True)
+        answer = QMessageBox.question(
+            self,
+            "칸 전체 삭제",
+            f"CAM {tile.index + 1:02d} ({Path(tile.path).name})의 칸 {len(spaces)}개를 모두 지울까요?\n"
+            "지우면 미확정 상태로 돌아가고, 되돌릴 수 없습니다.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self._clear_layout(tile)
+        self._reload_space_list()
+        self.status_message.emit(f"CAM {tile.index + 1:02d} 칸 {len(spaces)}개 전체 삭제")
 
     def edit_layout_polygons(self):
         tile = self._selected_tile()
@@ -1061,8 +1108,8 @@ class MonitorPage(QWidget):
             self._zoomed = index
             self._arrange_tiles()
             self.select_tile(index)
-        stream_id, spaces = load_layout_for_video(tile.path, confirmed_only=True)
-        tile.begin_edit(frame, spaces, prefix=stream_id or stream_id_from_video(tile.path))
+        _stream_id, spaces = load_layout_for_video(tile.path, confirmed_only=True)
+        tile.begin_edit(frame, spaces, prefix=space_name_prefix(tile.path))
         self._reload_space_list()
         self.status_message.emit(f"CAM {index + 1:02d} 칸 편집 · 휠: 확대 · 빈 곳 끌기: 이동")
 
@@ -1092,6 +1139,10 @@ class MonitorPage(QWidget):
         self.status_message.emit(f"칸 {len(updated)}개 저장 · {stream_id}")
 
     def assign_selected_video(self, item: QListWidgetItem):
+        group = item.data(GROUP_ROLE)
+        if group:
+            self.load_video_group(list(group), item.text().lstrip("▸ ").split("  (")[0])
+            return
         if not self.tiles:
             return
         path = item.data(Qt.ItemDataRole.UserRole)
@@ -1103,6 +1154,23 @@ class MonitorPage(QWidget):
             tile.play(self.detect_box.isChecked(), vehicles=self.vehicle_box.isChecked())
         self._reload_space_list()
         self.status_message.emit(f"CAM {tile.index + 1:02d} ← {Path(path).name}")
+
+    def load_video_group(self, paths: list[str], name: str = "폴더"):
+        """폴더 영상 수에 맞춰 화면 수를 바꾸고 앞 화면부터 차례로 넣는다."""
+        if not paths or self._editing_tile() is not None:
+            return
+        shown = paths[:MAX_TILES]
+        was_playing = self._playing
+        with QSignalBlocker(self.count):
+            self.count.setValue(len(shown))
+        self.selected_index = 0
+        self._set_tiles(shown)
+        if was_playing:
+            self.play_all()
+        message = f"{name} · 영상 {len(shown)}개를 화면에 넣었습니다"
+        if len(paths) > len(shown):
+            message += f" (최대 {MAX_TILES}개라 {len(paths) - len(shown)}개는 뺐습니다)"
+        self.status_message.emit(message)
 
     def confirm_layout(self):
         if not self.tiles:

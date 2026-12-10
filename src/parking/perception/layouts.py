@@ -24,13 +24,18 @@ def stream_id_from_video(path: str | Path) -> str:
     return slug or "stream"
 
 
+def space_name_prefix(path: str | Path) -> str:
+    """칸 이름 앞부분. 폴더는 빼고 영상 파일 이름만 쓴다 (예: 중앙주차장1.mp4 → 중앙주차장1)."""
+    return Path(path).stem.strip() or "cam"
+
+
 def layout_path(stream_id: str) -> Path:
     return LAYOUTS_DIR / f"{stream_id}.json"
 
 
-def assign_class_names(spaces: list[dict], stream_id: str) -> list[dict]:
-    """카메라별로 1-1, 1-2처럼 붙여 다른 캠의 1번과 겹치지 않게 한다."""
-    prefix = stream_id.strip() or "cam"
+def assign_class_names(spaces: list[dict], prefix: str) -> list[dict]:
+    """영상 파일 이름 뒤에 순번을 붙인다 (1.mp4 → 1-1, 1-2 …). 위에서 아래, 왼쪽에서 오른쪽 순서."""
+    prefix = prefix.strip() or "cam"
 
     def center(space: dict) -> tuple[float, float]:
         points = space.get("points") or []
