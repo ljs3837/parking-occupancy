@@ -143,13 +143,11 @@ def recordings(root):
     for folder in sorted(root.iterdir()) if root.is_dir() else ():
         if not folder.is_dir():
             continue
-        starts = sorted(folder.glob("*1.mp4"), key=lambda path: (path.name == "CAM01.mp4", path.name))
-        for first in starts:
+        for first in sorted(folder.glob("*1.mp4")):
             prefix = first.stem[:-1]
             paths = tuple(folder / f"{prefix}{camera}.mp4" for camera in range(1, 5))
             if all(path.is_file() and path.stat().st_size for path in paths):
                 yield (prefix if prefix != "CAM0" else folder.name), paths
-                break
 
 
 def run_recording(paths, on_frames, on_status, stop_event):

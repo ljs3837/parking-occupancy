@@ -4,10 +4,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+import cv2
 import numpy as np
 
-# 슬롯 면적 대비 차량 겹침 비율
+# 슬롯 면적 대비 차량 겹침 비율(overlap_ratio용)
 OCCUPANCY_RATIO = 0.18
+# 차량 접지 띠 중 이 비율 이상이 한 칸 안에 있으면 그 칸을 점유로 본다.
+FOOTPRINT_RATIO = 0.3
+# 접지 띠 두께. 차량 박스 높이 대비 비율.
+FOOTPRINT_BAND = 0.25
+# 박스만 있을 때 좌우 끝을 이만큼씩 뺀다. 대각선 차는 박스 아래 양 끝이 빈 바닥이다.
+FOOTPRINT_SIDE_TRIM = 0.15
 # 같은 raw 상태가 이 횟수 연속이어야 확정 상태 전환
 HOLD_HITS = 2
 
@@ -82,23 +89,80 @@ def overlap_ratio(space_points_norm: list, vehicle_xyxy: tuple[int, int, int, in
     return min(1.0, _polygon_area(clipped) / slot_area)
 
 
+def vehicle_footprint(box: dict, width: int, height: int) -> tuple[np.ndarray, int, int] | None:
+    """차량이 바닥에 닿는 부분을 (마스크, x0, y0)로 돌려준다.
+
+    차체는 화면에서 위로 솟아 뒤쪽 칸을 가린다. 그래서 박스 전체가 아니라
+    열마다 차량 픽셀의 가장 아래(바퀴·범퍼)에서 위로 박스 높이의 FOOTPRINT_BAND만큼만 쓴다.
+    세그 마스크가 있으면 차량 모양을 따라가므로 대각선 주차에서 박스 빈 모서리를 세지 않는다.
+    """
+    xyxy = box.get("xyxy")
+    if not xyxy or len(xyxy) != 4:
+        return None
+    x1, y1, x2, y2 = (int(round(float(v))) for v in xyxy)
+    x0, y0 = max(0, x1), max(0, y1)
+    x3, y3 = min(width, x2 + 1), min(height, y2 + 1)
+    if x3 - x0 < 2 or y3 - y0 < 2:
+        return None
+    crop_h, crop_w = y3 - y0, x3 - x0
+    points = box.get("points")
+    if points is not None and len(points) >= 3:
+        body = np.zeros((crop_h, crop_w), np.uint8)
+        polygon = np.round(np.asarray(points, dtype=np.float64) - (x0, y0)).astype(np.int32)
+        cv2.fillPoly(body, [polygon], 1)
+        body = body.astype(bool)
+        if not body.any():
+            body = np.ones((crop_h, crop_w), bool)
+    else:
+        body = np.ones((crop_h, crop_w), bool)
+        trim = int(round((x2 - x1) * FOOTPRINT_SIDE_TRIM))
+        if crop_w - 2 * trim >= 2:
+            body[:, :trim] = False
+            body[:, crop_w - trim:] = False
+    columns = body.any(axis=0)
+    bottom = crop_h - 1 - np.argmax(body[::-1], axis=0)
+    band = max(2, int(round((y2 - y1) * FOOTPRINT_BAND)))
+    rows = np.arange(crop_h)[:, None]
+    footprint = body & columns[None, :] & (rows >= (bottom - band)[None, :])
+    if not footprint.any():
+        return None
+    return footprint, x0, y0
+
+
+def footprint_share(space_points_norm: list, footprint: tuple[np.ndarray, int, int], width: int, height: int) -> float:
+    """차량 접지 띠 중 이 칸 안에 들어간 비율."""
+    mask, x0, y0 = footprint
+    if len(space_points_norm) < 3:
+        return 0.0
+    polygon = np.asarray(
+        [[float(x) * width - x0, float(y) * height - y0] for x, y in space_points_norm],
+        dtype=np.float64,
+    )
+    slot = np.zeros(mask.shape, np.uint8)
+    cv2.fillPoly(slot, [np.round(polygon).astype(np.int32)], 1)
+    total = int(mask.sum())
+    return float((mask & slot.astype(bool)).sum()) / total if total else 0.0
+
+
 def assign_occupancy(
     spaces: list[dict],
     vehicle_boxes: list[dict],
     *,
     width: int,
     height: int,
-    ratio_threshold: float = OCCUPANCY_RATIO,
+    ratio_threshold: float = FOOTPRINT_RATIO,
 ) -> list[dict]:
-    """칸마다 occupied/vacant. 한 차는 겹침이 가장 큰 칸에만 배정."""
-    n = len(spaces)
+    """칸마다 occupied/vacant. 한 차는 접지 띠가 가장 많이 들어간 칸에만 배정.
+
+    박스∩칸/칸 면적으로 재면 차체에 가려진 뒤쪽 좁은 칸이 100%가 되어 잘못 잡힌다.
+    """
     best_for_vehicle: list[tuple[int, float, float]] = []
     for box in vehicle_boxes:
-        xyxy = box.get("xyxy")
-        if not xyxy or len(xyxy) != 4:
+        footprint = vehicle_footprint(box, width, height)
+        if footprint is None:
             continue
         scores = [
-            overlap_ratio(space.get("points") or [], tuple(xyxy), width, height)
+            footprint_share(space.get("points") or [], footprint, width, height)
             for space in spaces
         ]
         if not scores:

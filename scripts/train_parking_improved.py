@@ -8,20 +8,13 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--task",choices=["segment","pose"],required=True)
     parser.add_argument("--epochs",type=int,default=25)
-    parser.add_argument("--model",help="Starting weights or architecture (defaults to yolo_spaces/1.pt for segmentation and yolo_corners/2.pt for pose under models/)")
-    parser.add_argument("--pose-backbone",type=Path,help="Optional transfer weights for an explicit pose YAML architecture")
+    parser.add_argument("--model",default=None)
     parser.add_argument("--batch",type=int,default=4)
     parser.add_argument("--imgsz",type=int,default=640)
     parser.add_argument("--freeze",type=int,default=10)
     parser.add_argument("--lr",type=float,default=None)
     parser.add_argument("--warmup-bias-lr",type=float,default=.1)
     args=parser.parse_args()
-    model_source=args.model or ("models/yolo_spaces/1.pt" if args.task=="segment" else "models/yolo_corners/2.pt")
-    if args.pose_backbone and (args.task != "pose" or Path(model_source).suffix.lower() not in {".yaml", ".yml"}):
-        parser.error("--pose-backbone requires --task pose and a pose YAML architecture")
-    backbone = ROOT / args.pose_backbone if args.pose_backbone else None
-    if backbone is not None and not backbone.is_file():
-        parser.error(f"Pose backbone not found: {backbone}")
     os.environ.setdefault("OMP_NUM_THREADS","4")
     os.environ.setdefault("MKL_NUM_THREADS","4")
     import torch
@@ -29,14 +22,6 @@ def main():
     from parking.training.improved_data import build_improved_datasets
     from parking.training.prepare import next_model_path
     torch.set_num_threads(4)
-    local_model = ROOT / model_source
-    if args.model is None and not local_model.is_file():
-        parser.error(f"Default model not found: {local_model}")
-    model=YOLO(str(local_model) if local_model.is_file() else model_source)
-    if model.task != args.task:
-        raise ValueError(f"Requested {args.task}, but {model_source} provides {model.task}")
-    if backbone is not None:
-        model.load(str(backbone))
     dataset=ROOT/"outputs/train/line_improvement/dataset_v3"
     baseline=ROOT/"outputs/train/line_occlusion_20261118_120235/dataset"
     if dataset.exists() and not (dataset/"manifest.json").is_file():
@@ -46,9 +31,15 @@ def main():
         print(json.dumps(manifest["image_counts"]),flush=True)
     add_reviewed_negatives(dataset,args.task)
     dest_dir=ROOT/"models"/("yolo_spaces" if args.task=="segment" else "yolo_corners")
+    model_source=args.model or ("yolo11s-seg.pt" if args.task=="segment" else "yolov8n-pose.yaml")
     stem="yolo11s_seg" if Path(model_source).stem.startswith(("yolo11s-seg","yolo11s_seg")) else "yolo"
     dest=next_model_path(dest_dir,stem)
     name=("roi_" if args.task=="segment" else "corners_")+dest.stem
+    if args.task=="segment":
+        model=YOLO(model_source)
+    else:
+        # Use existing local pretrained backbone; no external weight download.
+        model=YOLO("yolov8n-pose.yaml").load(str(ROOT/"models/yolo_spaces/yolov8_initial_local.pt"))
     learning_rate=args.lr if args.lr is not None else (.0003 if args.task=="segment" else .001)
     result=model.train(data=str(dataset/args.task/"data.yaml"),epochs=args.epochs,batch=args.batch,
                        imgsz=args.imgsz,device="cpu",workers=0,amp=False,optimizer="AdamW",lr0=learning_rate,lrf=.1,
@@ -64,8 +55,6 @@ def main():
               "learning_rate":learning_rate,"warmup_bias_lr":args.warmup_bias_lr,
               "train_images":len(list((dataset/args.task/"images/train").glob("*.png"))),
               "notes":"Experimental ROI/extra-camera model; selection pending identical validation comparison"}
-    if backbone is not None:
-        metadata["pose_backbone"] = str(backbone)
     dest.with_suffix(".json").write_text(json.dumps(metadata,indent=2),encoding="utf-8")
     dest.with_suffix(".txt").write_text(json.dumps(metadata,indent=2),encoding="utf-8")
     print("TRAINING_COMPLETE "+str(dest),flush=True)

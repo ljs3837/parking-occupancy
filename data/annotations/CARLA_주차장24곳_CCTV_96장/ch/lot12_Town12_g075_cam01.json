@@ -1,0 +1,234 @@
+{
+  "filepath": "CARLA_주차장24곳_CCTV_96장/ch/lot12_Town12_g075_cam01.png",
+  "tags": [],
+  "_media_type": "image",
+  "parking_spaces": {
+    "_cls": "Polylines",
+    "polylines": [
+      {
+        "_cls": "Polyline",
+        "id": "p_3ad1af4c",
+        "attributes": {},
+        "tags": [],
+        "label": "parking_space",
+        "points": [
+          [
+            [
+              0.5361081932773109,
+              0.6770152505446623
+            ],
+            [
+              0.6247373949579833,
+              0.6439464674758791
+            ],
+            [
+              0.770264355742297,
+              0.8579209461562403
+            ],
+            [
+              0.6630339635854343,
+              0.9201680672268907
+            ]
+          ]
+        ],
+        "index": 1,
+        "closed": true,
+        "filled": true,
+        "occupancy_status": "not occupied",
+        "space_id": 1
+      },
+      {
+        "_cls": "Polyline",
+        "id": "p_da13cd2b",
+        "attributes": {},
+        "tags": [],
+        "label": "parking_space",
+        "points": [
+          [
+            [
+              0.5361081932773109,
+              0.6770152505446623
+            ],
+            [
+              0.6247373949579833,
+              0.6439464674758791
+            ],
+            [
+              0.5306372549019608,
+              0.5155617802676625
+            ],
+            [
+              0.46170343137254904,
+              0.5408496732026143
+            ]
+          ]
+        ],
+        "index": 2,
+        "closed": true,
+        "filled": true,
+        "occupancy_status": "not occupied",
+        "space_id": 2
+      },
+      {
+        "_cls": "Polyline",
+        "id": "p_bfdd5d2e",
+        "attributes": {},
+        "tags": [],
+        "label": "parking_space",
+        "points": [
+          [
+            [
+              0.41355917366946776,
+              0.4513694366635542
+            ],
+            [
+              0.4759278711484594,
+              0.43580765639589164
+            ],
+            [
+              0.5306372549019608,
+              0.5155617802676625
+            ],
+            [
+              0.46170343137254904,
+              0.5408496732026143
+            ]
+          ]
+        ],
+        "index": 3,
+        "closed": true,
+        "filled": true,
+        "occupancy_status": "not occupied",
+        "space_id": 3
+      },
+      {
+        "_cls": "Polyline",
+        "id": "p_d381042b",
+        "attributes": {},
+        "tags": [],
+        "label": "parking_space",
+        "points": [
+          [
+            [
+              0.3814498959494586,
+              0.38632166238600263
+            ],
+            [
+              0.4360865854881893,
+              0.3763877188335062
+            ],
+            [
+              0.4759278711484594,
+              0.43580765639589164
+            ],
+            [
+              0.41355917366946776,
+              0.4513694366635542
+            ]
+          ]
+        ],
+        "index": 4,
+        "closed": true,
+        "filled": true,
+        "occupancy_status": "not occupied",
+        "space_id": 4
+      },
+      {
+        "_cls": "Polyline",
+        "id": "p_c38aecc1",
+        "attributes": {},
+        "tags": [],
+        "label": "parking_space",
+        "points": [
+          [
+            [
+              0.35909852295634154,
+              0.34106703064685195
+            ],
+            [
+              0.4031803974705446,
+              0.3289255440826896
+            ],
+            [
+              0.4360865854881893,
+              0.3763877188335062
+            ],
+            [
+              0.3814498959494586,
+              0.38632166238600263
+            ]
+          ]
+        ],
+        "index": 5,
+        "closed": true,
+        "filled": true,
+        "occupancy_status": "not occupied",
+        "space_id": 5
+      },
+      {
+        "_cls": "Polyline",
+        "id": "p_bef088bc",
+        "attributes": {},
+        "tags": [],
+        "label": "parking_space",
+        "points": [
+          [
+            [
+              0.3399825663399378,
+              0.3061076645019857
+            ],
+            [
+              0.38101837100345787,
+              0.2969885967989812
+            ],
+            [
+              0.4031803974705446,
+              0.3289255440826896
+            ],
+            [
+              0.35909852295634154,
+              0.34106703064685195
+            ]
+          ]
+        ],
+        "index": 6,
+        "closed": true,
+        "filled": true,
+        "occupancy_status": "not occupied",
+        "space_id": 6
+      },
+      {
+        "_cls": "Polyline",
+        "id": "p_d3a74940",
+        "attributes": {},
+        "tags": [],
+        "label": "parking_space",
+        "points": [
+          [
+            [
+              0.32427297678886247,
+              0.27860487680598106
+            ],
+            [
+              0.36105908139765697,
+              0.26697865115184355
+            ],
+            [
+              0.38101837100345787,
+              0.2969885967989812
+            ],
+            [
+              0.3399825663399378,
+              0.3061076645019857
+            ]
+          ]
+        ],
+        "index": 7,
+        "closed": true,
+        "filled": true,
+        "occupancy_status": "not occupied",
+        "space_id": 7
+      }
+    ]
+  }
+}

@@ -112,4 +112,61 @@ QFrame#heroCard {
   border: 1px solid #2a3545;
   border-radius: 14px;
 }
+QFrame#sideCard {
+  background: #141a22;
+  border: 1px solid #2a3545;
+  border-radius: 12px;
+}
+QPushButton#primaryBtn {
+  background: #2ec4b6;
+  border-color: #2ec4b6;
+  color: #062a26;
+  font-weight: 700;
+}
+QPushButton#primaryBtn:hover {
+  background: #4fd9cb;
+}
+QPushButton#dangerBtn {
+  color: #ff9a9a;
+}
+QPushButton#dangerBtn:hover {
+  border-color: #e63c3c;
+}
+QPushButton#smallBtn {
+  padding: 3px 8px;
+  font-size: 11px;
+}
+QPushButton:disabled, QPushButton#primaryBtn:disabled, QPushButton#dangerBtn:disabled {
+  background: #151b24;
+  border-color: #222c39;
+  color: #56657a;
+}
+QCheckBox {
+  color: #e7eef7;
+  spacing: 6px;
+}
+QCheckBox:disabled {
+  color: #56657a;
+}
+QCheckBox::indicator {
+  width: 16px;
+  height: 16px;
+  border: 1px solid #4a5b72;
+  border-radius: 4px;
+  background: #0c1016;
+}
+QCheckBox::indicator:hover {
+  border-color: #2ec4b6;
+}
+QCheckBox::indicator:checked {
+  background: #2ec4b6;
+  border-color: #2ec4b6;
+}
+QCheckBox::indicator:disabled {
+  background: #151b24;
+  border-color: #2a3545;
+}
+QFrame#sideCard QLabel, QFrame#sideCard QCheckBox, QFrame#heroCard QLabel {
+  background: transparent;
+}
 """

@@ -12,27 +12,37 @@ from parking.training.prepare import MODELS_DIR, ROOT, build_yolo_dataset, list_
 OUT_DIR = MODELS_DIR / "yolo_spaces"
 SEGMENT_WEIGHTS = OUT_DIR / "1.pt"
 POSE_WEIGHTS = MODELS_DIR / "yolo_corners" / "2.pt"
-# 학습 증강 기본값 (기존 2차 테스트 실험값).
+PRETRAINED_POSE = "yolo11s-pose.pt"
+
+
+def training_starters() -> tuple[str, str]:
+    # main retains the same Seg checkpoint under its original filename.
+    segment = SEGMENT_WEIGHTS if SEGMENT_WEIGHTS.is_file() else SEGMENT_WEIGHTS.with_name("yolo_m1-pro_12.pt")
+    pose = str(POSE_WEIGHTS) if POSE_WEIGHTS.is_file() else PRETRAINED_POSE
+    return str(segment), pose
+
+
+# 학습 증강 기본값. 처음 보는 CCTV 각도·거리에 대응하도록 회전·원근·크기 변화를 키웠다.
 TEST_ROUND_2_AUGMENTATION = {
-    "degrees": 5.0,
-    "perspective": 0.0,
-    "scale": 0.15,
+    "degrees": 10.0,
+    "perspective": 0.0005,
+    "scale": 0.4,
     "translate": 0.03,
     "mosaic": 0.0,
 }
 TEST_ROUND_2_HELP = {
     "degrees": (
-        "기본 5. 학습 때 이미지를 ±N도 범위로 랜덤 회전합니다. "
+        "기본 10. 학습 때 이미지를 ±N도 범위로 랜덤 회전합니다. "
         "CCTV가 살짝 기운 경우·설치 각도 차이에 버티게 합니다. "
         "너무 크면(예: 30+) 주차면이 비현실적으로 기울어져 오히려 방해가 될 수 있습니다."
     ),
     "perspective": (
-        "기본 0(끔). 원근 왜곡을 넣는 강도입니다. Ultralytics에선 보통 0~0.001 수준으로 씁니다. "
-        "값을 올리면 사다리꼴처럼 찌그러진 시점 변화를 흉내 내지만, "
-        "주차칸 폴리곤/박스 좌표가 민감해서 이 실험에선 기본으로 끕니다."
+        "기본 0.0005. 원근 왜곡을 넣는 강도입니다. Ultralytics에선 보통 0~0.001 수준으로 씁니다. "
+        "카메라 높이·각도가 달라진 것처럼 사다리꼴로 찌그러뜨려 처음 보는 CCTV 구도에 대응합니다. "
+        "주차칸 폴리곤도 같은 변환으로 함께 옮겨지므로 라벨은 맞습니다. 0.001 넘게는 비현실적입니다."
     ),
     "scale": (
-        "기본 0.15. 이미지를 최대 약 ±15% 확대·축소합니다. "
+        "기본 0.4. 이미지를 최대 약 ±40% 확대·축소합니다. "
         "카메라와 주차면 거리 차이, 줌처럼 칸이 커지거나 작아진 경우를 학습합니다. "
         "너무 크면 칸이 잘리거나 너무 작아져 라벨과 어긋날 수 있습니다."
     ),
@@ -47,23 +57,48 @@ TEST_ROUND_2_HELP = {
         "장면을 부자연스럽게 섞을 수 있어 2차 테스트 기본은 끕니다."
     ),
 }
-# Ultralytics는 MPS/CPU에서 workers를 0으로 강제한다. 아래에서 콜백으로 다시 올린다.
+# CUDA에서 쓰는 DataLoader 워커 수. MPS/CPU는 Ultralytics가 안정성을 위해 0으로 낮춘다(그대로 둔다).
 DATALOADER_WORKERS = 4
+# 검증 점수가 이 에포크 수 동안 나아지지 않으면 멈춘다. 최고 점수 가중치(best.pt)를 저장한다.
+EARLY_STOP_PATIENCE = 10
 
 
-def _force_dataloader_workers(model, workers: int, log) -> None:
-    """MPS/CPU에서도 DataLoader 워커를 강제로 살린다. Mac+GUI에서는 불안정할 수 있다."""
+def _attach_stop(model, should_stop, state: dict) -> None:
+    """학습 탭의 중지 버튼을 배치 단위로 반영한다. Ultralytics가 검증·best.pt 저장 후 끝낸다."""
+    if should_stop is None:
+        return
 
-    def on_pretrain_routine_start(trainer):
-        if trainer.args.workers == workers:
-            return
-        log(
-            f"[YOLO] Ultralytics가 workers={trainer.args.workers}로 막아서 "
-            f"{workers}로 강제 복구 (불안정하면 0으로 되돌리세요)"
-        )
-        trainer.args.workers = workers
+    def on_train_batch_end(trainer):
+        if not trainer.stop and should_stop():
+            trainer.stop = True
+            state["stopped_epoch"] = trainer.epoch + 1
 
-    model.add_callback("on_pretrain_routine_start", on_pretrain_routine_start)
+    model.add_callback("on_train_batch_end", on_train_batch_end)
+
+
+def _validation_summary(yaml_path: Path) -> str:
+    """검증에 들어간 이미지 수. 검증셋이 다른 실행끼리 점수를 비교하지 않도록 남긴다."""
+    images = Path(yaml_path).parent / "images" / "val"
+    if not images.is_dir():
+        return "unknown"
+    return str(sum(1 for path in images.iterdir() if path.is_file()))
+
+
+def _score_lines(results) -> list[str]:
+    """최종 검증(best.pt) 점수를 .txt에 남길 줄로 만든다."""
+    metrics = getattr(results, "results_dict", None) or {}
+    lines = []
+    for key, label in (
+        ("metrics/mAP50(M)", "val_mask_mAP50"),
+        ("metrics/mAP50-95(M)", "val_mask_mAP50-95"),
+        ("metrics/mAP50(B)", "val_box_mAP50"),
+        ("metrics/mAP50-95(B)", "val_box_mAP50-95"),
+        ("metrics/mAP50(P)", "val_pose_mAP50"),
+    ):
+        value = _metric(metrics, key)
+        if value is not None:
+            lines.append(f"{label}: {value:.4f}")
+    return lines
 
 
 def _format_duration(seconds: float) -> str:
@@ -162,10 +197,11 @@ def train_yolo(
     epochs: int = 5,
     batch: int = 4,
     imgsz: int = 640,
-    model_name: str = str(SEGMENT_WEIGHTS),
+    model_name: str | None = None,
     data_yaml: Path | None = None,
     folders: set[str] | None = None,
     augmentation_overrides: dict[str, float] | None = None,
+    min_slot_px: float = 0.0,
     log=print,
     should_stop=None,
 ) -> Path:
@@ -174,8 +210,10 @@ def train_yolo(
     log(f"[YOLO] device={device_label()}  amp={amp}")
     from ultralytics import YOLO
 
+    if model_name is None:
+        model_name, _ = training_starters()
     local_weights = ROOT / model_name
-    if local_weights in (SEGMENT_WEIGHTS, POSE_WEIGHTS) and not local_weights.is_file():
+    if (Path(model_name).is_absolute() or local_weights in (SEGMENT_WEIGHTS, POSE_WEIGHTS)) and not local_weights.is_file():
         raise FileNotFoundError(f"시작 모델 파일이 없습니다: {local_weights}")
     model = YOLO(str(local_weights) if local_weights.is_file() else model_name)
     task = model.task
@@ -185,7 +223,11 @@ def train_yolo(
     if task == "pose":
         # Corner identities depend on image orientation.
         augmentation["fliplr"] = 0.0
-    yaml_path = Path(data_yaml) if data_yaml is not None else build_yolo_dataset(log, folders=folders, task=task)
+    yaml_path = (
+        Path(data_yaml)
+        if data_yaml is not None
+        else build_yolo_dataset(log, folders=folders, task=task, min_slot_px=min_slot_px, imgsz=imgsz)
+    )
     log(f"[YOLO] data={yaml_path}")
     log(f"[YOLO] base={model_name}  epochs={epochs}  batch={batch}")
     augmentation_text = ", ".join(f"{key}={value:g}" for key, value in augmentation.items())
@@ -203,7 +245,8 @@ def train_yolo(
     run_name = dest.stem
     log(f"[YOLO] 저장 파일: {dest.name}")
     _attach_progress(model, log)
-    _force_dataloader_workers(model, DATALOADER_WORKERS, log)
+    stop_state: dict = {}
+    _attach_stop(model, should_stop, stop_state)
     results = model.train(
         data=str(yaml_path),
         epochs=epochs,
@@ -217,9 +260,12 @@ def train_yolo(
         workers=DATALOADER_WORKERS,
         device=device,
         amp=amp,
-        patience=max(3, epochs),
+        patience=EARLY_STOP_PATIENCE,
         **augmentation,
     )
+    stopped = stop_state.get("stopped_epoch")
+    if stopped:
+        log(f"[YOLO] 중지 요청으로 에포크 {stopped}/{epochs}에서 멈춤 · 그때까지의 best.pt를 저장합니다")
 
     best = Path(results.save_dir) / "weights" / "best.pt"
     if not best.is_file():
@@ -232,15 +278,20 @@ def train_yolo(
         raise RuntimeError(f"YOLO best.pt를 찾지 못했습니다: {best}")
 
     used_folders = sorted(folders) if folders is not None else list_data_folders()
+    epoch_text = f"{stopped}/{epochs} (stopped, best only)" if stopped else str(epochs)
+    score_text = "".join(f"{line}\n" for line in _score_lines(results))
     dest.with_suffix(".txt").write_text(
-        f"YOLO {task} ({model_name})\n"
+        f"YOLO {task} ({Path(model_name).name})\n"
         f"labels: "
         f"{'four keypoints' if task == 'pose' else 'bbox' if task == 'detect' else 'oriented rectangle' if task == 'obb' else 'polygon'}"
         f" parking_space (occupancy ignored)\n"
         f"device: {device_label()}\n"
-        f"epochs: {epochs}\nbatch: {batch}\nimgsz: {imgsz}\n"
+        f"epochs: {epoch_text}\nbatch: {batch}\nimgsz: {imgsz}\npatience: {EARLY_STOP_PATIENCE}\n"
         f"data: {', '.join(used_folders)}\n"
+        f"val_images: {_validation_summary(yaml_path)}\n"
+        f"{score_text}"
         f"augmentation: {augmentation_text}\n"
+        f"min_slot_px: {min_slot_px:g}{' (off)' if min_slot_px <= 0 else ' (train+val masked)'}\n"
         f"file: {dest.name}\nsource_run: {best}\n",
         encoding="utf-8",
     )

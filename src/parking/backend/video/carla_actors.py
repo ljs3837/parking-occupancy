@@ -19,7 +19,7 @@ VEHICLES = (
 
 
 class ParkingTraffic:
-    def __init__(self, client, world):
+    def __init__(self, client, world, ground_z=0.0):
         self.client = client
         self.world = world
         self.cars = []
@@ -29,7 +29,7 @@ class ParkingTraffic:
 
         @lru_cache(maxsize=4096)
         def ground_at(x, y):
-            hits = world.cast_ray(carla.Location(x=x, y=y, z=3), carla.Location(x=x, y=y, z=-2))
+            hits = world.cast_ray(carla.Location(x=x, y=y, z=ground_z + 3), carla.Location(x=x, y=y, z=ground_z - 2))
             asphalt = (carla.CityObjectLabel.Ground, carla.CityObjectLabel.Roads, carla.CityObjectLabel.RoadLines)
             for hit in hits:
                 if hit.label in asphalt:
@@ -80,11 +80,14 @@ class ParkingTraffic:
             actor.set_simulate_physics(False)
 
     def move(self, seconds, *, repeat=False):
-        poses = []
+        poses = [sample_loop(route, seconds) if repeat else sample_route(route, seconds)
+                 for route, _ in self.cars]
+        self.apply_poses(poses)
+        return poses
+
+    def apply_poses(self, poses):
         commands = []
-        for (route, actor), clearance in zip(self.cars, self.clearances):
-            pose = sample_loop(route, seconds) if repeat else sample_route(route, seconds)
-            poses.append(pose)
+        for (_, actor), clearance, pose in zip(self.cars, self.clearances, poses, strict=True):
             commands.append(carla.command.ApplyTransform(actor.id, self.transform(pose, clearance)))
             light = carla.VehicleLightState.NONE
             if pose.phase == "reversing":
@@ -97,7 +100,6 @@ class ParkingTraffic:
         for response in self.client.apply_batch_sync(commands, False):
             if response.has_error():
                 raise RuntimeError(response.error)
-        return poses
 
     def observe(self, frame, seconds, poses):
         snapshot = self.world.get_snapshot()

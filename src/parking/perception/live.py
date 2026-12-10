@@ -11,7 +11,7 @@ import numpy as np
 
 from parking.app.paths import ROOT
 from parking.common.device import yolo_device
-from parking.perception.lines import straightened_outline
+from parking.perception.lines import refine_spaces, straightened_outline
 from parking.perception.tiling import tiled_candidates
 
 MODELS_DIR = ROOT / "models"
@@ -30,7 +30,34 @@ COLORS = {
     "bus": (220, 200, 0),
     "truck": (220, 200, 0),
 }
+# 칸 이름 글자(BGR 노랑) + 검은 테두리. 칸 색(초록·빨강·파랑)과 겹치지 않는다.
+SPACE_ID_COLOR = (77, 225, 255)
+SPACE_ID_OUTLINE = (12, 8, 5)
 VEHICLE_WEIGHTS = "yolov8n.pt"
+# 차량 탐지 임계값. 관제 좌측 임계값(주차칸 모델용)과 분리한다.
+VEHICLE_CONF = 0.35
+SPACE_CONF = 0.375
+
+
+def load_space_inference(model_path: str | Path) -> dict:
+    """모델 옆 JSON에 기록된 추론 설정(입력 크기·타일·사각형 근사)을 읽는다. 없으면 기본값."""
+    options = {"imgsz": 640, "tiled": False, "stage": "raw", "snap_lines": False, "quad_fit": "conservative"}
+    meta_path = Path(model_path).with_suffix(".json")
+    if not meta_path.is_file():
+        return options
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return options
+    stage = str(meta.get("selected_stage") or "raw")
+    options.update(
+        imgsz=int(meta.get("inference_imgsz") or 640),
+        tiled=bool(meta.get("tiled", False)),
+        stage=stage if stage in {"raw", "quad_only", "refined"} else "raw",
+        snap_lines=bool(meta.get("snap_lines", stage == "refined")),
+        quad_fit=str(meta.get("quad_fit") or "conservative"),
+    )
+    return options
 
 
 def list_models() -> list[dict]:
@@ -85,8 +112,9 @@ class LiveDetector:
         self.path = VEHICLE_WEIGHTS
         self.label = "YOLOv8n 차량만"
         self._lock = threading.Lock()
-        # 관제 좌측에서 고른 표시 임계값. 학습 설정이 아니라 추론 필터다.
-        self._inference = {"conf": 0.375}
+        # 관제 좌측에서 고른 주차칸 모델 임계값. 학습 설정이 아니라 추론 필터다.
+        self._inference = {"conf": SPACE_CONF}
+        self._space_options = load_space_inference(self.path)
 
     def use(self, kind: str, path: str, label: str):
         with self._lock:
@@ -96,6 +124,7 @@ class LiveDetector:
             self._space_model = None
             self._vehicle_model = None
             self._ready = False
+            self._space_options = load_space_inference(path)
 
     def set_inference(self, *, conf: float | None = None) -> None:
         """관제 좌측 임계값을 다음 추론부터 바로 반영한다."""
@@ -157,18 +186,33 @@ class LiveDetector:
         with self._lock:
             if kind == "coco":
                 self._ensure_vehicle_unlocked()
-                model = self._vehicle_model
-            elif kind == "occupancy":
-                if self.kind != "occupancy":
-                    return [[] for _ in frames]
-                self._ensure_space_unlocked()
-                model = self._space_model
-            else:
+                return self._yolo_batch(frames, self._vehicle_model, kind, conf=VEHICLE_CONF)
+            if kind != "occupancy":
                 raise ValueError(f"Unknown detection kind: {kind}")
-            return self._yolo_batch(frames, model, kind, conf=self._inference["conf"])
+            if self.kind != "occupancy":
+                return [[] for _ in frames]
 
-    def predict_space_candidates(self, frame_bgr, model, *, imgsz=640, tiled=False):
-        predict = lambda image: self._yolo_boxes(image, model, "occupancy", imgsz=imgsz)
+            self._ensure_space_unlocked()
+            options = self._space_options
+            conf = self._inference["conf"]
+            if options["tiled"]:
+                detections = [
+                    self.predict_space_candidates(
+                        frame, self._space_model, imgsz=options["imgsz"], tiled=True, conf=conf
+                    )
+                    for frame in frames
+                ]
+            else:
+                detections = self._yolo_batch(frames, self._space_model, kind, imgsz=options["imgsz"], conf=conf)
+            if options["stage"] == "raw":
+                return detections
+            return [
+                refine_spaces(frame, boxes, snap_lines=options["snap_lines"], quad_fit=options["quad_fit"])
+                for frame, boxes in zip(frames, detections, strict=True)
+            ]
+
+    def predict_space_candidates(self, frame_bgr, model, *, imgsz=640, tiled=False, conf=None):
+        predict = lambda image: self._yolo_boxes(image, model, "occupancy", imgsz=imgsz, conf=conf)
         return tiled_candidates(frame_bgr, predict) if tiled else predict(frame_bgr)
 
     def _yolo_boxes(
@@ -184,7 +228,7 @@ class LiveDetector:
 
     def _yolo_batch(self, frames, model, kind, *, imgsz=640, conf=None) -> list[list[dict]]:
         if conf is None:
-            conf = 0.375 if kind == "occupancy" else 0.35
+            conf = SPACE_CONF if kind == "occupancy" else VEHICLE_CONF
         results = model.predict(
             frames[0] if len(frames) == 1 else frames,
             verbose=False,
@@ -282,6 +326,18 @@ def draw_detections(frame_bgr: np.ndarray, boxes: list[dict]) -> np.ndarray:
     return canvas
 
 
+def _draw_space_id(canvas: np.ndarray, polygon: np.ndarray, text: str) -> None:
+    """칸 이름을 칸 가운데에 노랑 글자 + 검은 테두리로 쓴다."""
+    if not text:
+        return
+    font, scale = cv2.FONT_HERSHEY_SIMPLEX, 0.45
+    (text_w, text_h), _base = cv2.getTextSize(text, font, scale, 1)
+    cx, cy = polygon.mean(axis=0)
+    origin = (int(cx - text_w / 2), int(cy + text_h / 2))
+    cv2.putText(canvas, text, origin, font, scale, SPACE_ID_OUTLINE, 3, cv2.LINE_AA)
+    cv2.putText(canvas, text, origin, font, scale, SPACE_ID_COLOR, 1, cv2.LINE_AA)
+
+
 def draw_occupancy(
     frame_bgr: np.ndarray,
     space_states: list[dict],
@@ -292,7 +348,8 @@ def draw_occupancy(
     height, width = canvas.shape[:2]
     for space in space_states:
         state = str(space.get("state") or "unknown")
-        color = COLORS.get(state, COLORS["unknown"])
+        # 점유 판정이 없는 칸(차량 인식 꺼짐·실패)은 회색이면 바닥과 섞여 안 보인다. 확정 전과 같은 파랑으로 그린다.
+        color = COLORS["parking_space"] if state == "unknown" else COLORS.get(state, COLORS["parking_space"])
         points = space.get("points") or []
         if len(points) < 3:
             continue
@@ -305,9 +362,8 @@ def draw_occupancy(
         cv2.addWeighted(overlay, 0.28, canvas, 0.72, 0, canvas)
         outline = straightened_outline(polygon).astype(np.int32)
         cv2.polylines(canvas, [outline], True, color, 2)
-        x1, y1 = int(polygon[:, 0].min()), int(polygon[:, 1].min())
-        label = f"{space.get('space_id', '')} {state}"
-        cv2.putText(canvas, label, (x1, max(16, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA)
+        # 빈칸·점유는 칸 색으로 보이므로 글자는 칸 이름만 쓴다.
+        _draw_space_id(canvas, polygon, str(space.get("space_id") or ""))
     if vehicle_boxes:
         canvas = draw_detections(canvas, vehicle_boxes)
     return canvas

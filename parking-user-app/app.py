@@ -33,7 +33,59 @@ from session import FRAME_TIMEOUT, Session
 from sources import camera_urls, recordings
 
 
-MONITOR_NOTE = "같은 번호는 한 자리로 집계합니다.   ·   초록  빈자리     빨강  점유     회색  미확인     하늘색  차량"
+MONITOR_NOTE = (
+    '같은 번호는 한 자리로 집계합니다. &nbsp;&nbsp;·&nbsp;&nbsp; '
+    '<span style="color:#157256">●</span> 빈자리 &nbsp;&nbsp; '
+    '<span style="color:#b53746">●</span> 점유 &nbsp;&nbsp; '
+    '<span style="color:#65748b">●</span> 미확인 &nbsp;&nbsp; '
+    '<span style="color:#087aaf">●</span> 차량'
+)
+
+MONITOR_STYLE = """
+    QWidget { font-family: 'Malgun Gothic'; font-size: 10pt; }
+    QMainWindow#parkingMonitor { background: #edf3f9; }
+    QLabel { color: #21344d; }
+    QFrame#monitorHeader { background: #112a49; border-radius: 12px; }
+    QLabel#title { color: #ffffff; font-size: 22pt; font-weight: 700; }
+    QLabel#lotCounts {
+        background: #203c5d; color: #f1f7ff; font-weight: 700;
+        border: 1px solid #375472; border-radius: 8px; padding: 8px 12px;
+    }
+    QFrame#connectionBar, QFrame#actionBar, QFrame#camera, QFrame#vacancyPanel {
+        background: #ffffff; border: 1px solid #d6e1ed; border-radius: 10px;
+    }
+    QLabel#cameraTitle { color: #143760; font-weight: 700; }
+    QLabel#vacancyTitle { color: #146449; font-size: 12pt; font-weight: 700; }
+    QLabel#cameraState, QLabel#legend { color: #52647b; }
+    QLabel#cameraCounts, QLabel#connectionStatus {
+        background: #edf4fd; color: #2d4e73; border-radius: 6px; padding: 3px 8px;
+    }
+    QLabel#cameraOnline { color: #12664f; font-weight: 700; }
+    QLabel#vacancyEmpty { color: #52647b; padding: 4px 2px; }
+    QListWidget#vacancyList {
+        background: #f1f8f5; color: #1c503f; border: 1px solid #d6e7df;
+        border-radius: 7px; outline: none; padding: 3px;
+    }
+    QListWidget#vacancyList::item { min-height: 21px; padding: 4px 6px; border-radius: 4px; }
+    QListWidget#vacancyList::item:hover { background: #e0f1e8; }
+    QListWidget#vacancyList::item:selected { background: #146b50; color: #ffffff; }
+    QPushButton, QToolButton {
+        background: #f5f8fc; color: #1f3958; border: 1px solid #d1ddeb;
+        border-radius: 6px; padding: 4px 9px; min-height: 20px;
+    }
+    QToolButton { padding: 3px 6px; }
+    QPushButton:hover, QToolButton:hover { background: #e5effd; border-color: #8cb2ec; }
+    QPushButton:focus, QToolButton:focus, QComboBox:focus { border-color: #2563c9; }
+    QPushButton:pressed, QToolButton:pressed { background: #d4e5fa; }
+    QPushButton:checked { background: #dceafe; color: #16468b; border-color: #75a1e4; }
+    QPushButton#vehicles:checked:enabled { background: #dcf3e8; color: #145e46; border-color: #9acdb8; }
+    QPushButton#primary:enabled { background: #175ac4; color: white; border-color: #175ac4; font-weight: 700; }
+    QPushButton#primary:hover:enabled { background: #124ba6; border-color: #124ba6; }
+    QPushButton#primary:pressed:enabled { background: #103e86; border-color: #103e86; }
+    QPushButton#groundLink:enabled { color: #16468b; border-color: #91b5eb; }
+    QPushButton:disabled, QToolButton:disabled { background: #f2f5f8; color: #6b7d91; border-color: #e0e7ef; }
+    QCheckBox { color: #213c5d; spacing: 6px; }
+"""
 
 
 def qimage(frame):
@@ -245,9 +297,11 @@ class CameraTile(QFrame):
         title.setObjectName("cameraTitle")
         header.addWidget(title)
         self.state = QLabel()
+        self.state.setObjectName("cameraState")
         self.state.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         header.addWidget(self.state, 1)
         self.video = Video()
+        footer = QHBoxLayout()
         self.zoom_out = QToolButton()
         self.zoom_in = QToolButton()
         self.fit_view = QToolButton()
@@ -256,7 +310,7 @@ class CameraTile(QFrame):
             button.setText(label)
             button.setToolTip(hint)
             button.setAccessibleName(hint)
-            header.addWidget(button)
+            footer.addWidget(button)
         self.zoom_out.clicked.connect(lambda: self.video.set_zoom(self.video.zoom / self.video.ZOOM_STEP))
         self.zoom_in.clicked.connect(lambda: self.video.set_zoom(self.video.zoom * self.video.ZOOM_STEP))
         self.fit_view.clicked.connect(lambda: self.video.set_zoom(1.0))
@@ -272,7 +326,9 @@ class CameraTile(QFrame):
         self.video.spot_clicked.connect(lambda identifier: self.spot_clicked.emit(camera, identifier))
         layout.addWidget(self.video, 1)
         self.counts = QLabel()
-        layout.addWidget(self.counts)
+        self.counts.setObjectName("cameraCounts")
+        footer.insertWidget(0, self.counts, 1)
+        layout.addLayout(footer)
         self.waiting("연결 대기")
 
     def set_pick_mode(self, enabled):
@@ -423,6 +479,7 @@ class Window(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("내 주차장 · CCTV 모니터")
+        self.setObjectName("parkingMonitor")
         self.resize(1120, 780)
         self.session = None
         self.closing = False
@@ -437,17 +494,28 @@ class Window(QMainWindow):
         content = QWidget()
         self.setCentralWidget(content)
         page = QVBoxLayout(content)
+        page.setContentsMargins(12, 12, 12, 8)
+        page.setSpacing(8)
+        header = QFrame()
+        header.setObjectName("monitorHeader")
         title = QLabel("내 주차장")
         title.setObjectName("title")
-        heading = QHBoxLayout()
+        heading = QHBoxLayout(header)
+        heading.setContentsMargins(14, 9, 14, 9)
+        logo = QLabel()
+        logo.setPixmap(QIcon(str(APP_DIR / "앱이미지.png")).pixmap(38, 38))
+        heading.addWidget(logo)
         heading.addWidget(title)
         heading.addStretch()
         self.lot_counts = QLabel("전체 주차면 —")
         self.lot_counts.setObjectName("lotCounts")
         self.lot_counts.setToolTip("동일한 주차면 번호는 한 번만 셉니다. 어느 CCTV에서든 점유로 확인되면 점유로 표시합니다.")
         heading.addWidget(self.lot_counts)
-        page.addLayout(heading)
-        toolbar = QHBoxLayout()
+        page.addWidget(header)
+        connection_bar = QFrame()
+        connection_bar.setObjectName("connectionBar")
+        toolbar = QHBoxLayout(connection_bar)
+        toolbar.setContentsMargins(8, 6, 8, 6)
         self.demo = QPushButton("CARLA 시연 시작")
         self.demo.setObjectName("primary")
         self.demo.clicked.connect(lambda: self.start(None))
@@ -476,9 +544,11 @@ class Window(QMainWindow):
         toolbar.addWidget(self.models)
         toolbar.addStretch()
         self.online = QLabel()
+        self.online.setObjectName("cameraOnline")
         toolbar.addWidget(self.online)
-        page.addLayout(toolbar)
+        page.addWidget(connection_bar)
         self.status = QLabel("CARLA로 시연하거나 주차장 CCTV를 연결하세요.")
+        self.status.setObjectName("connectionStatus")
         self.status.setWordWrap(True)
         page.addWidget(self.status)
         self.grid = QGridLayout()
@@ -493,12 +563,14 @@ class Window(QMainWindow):
         panel.setFixedWidth(190)
         vacancy_box = QVBoxLayout(panel)
         vacancy_title = QLabel("빈자리 목록")
-        vacancy_title.setObjectName("cameraTitle")
+        vacancy_title.setObjectName("vacancyTitle")
         vacancy_box.addWidget(vacancy_title)
         self.vacancy_empty = QLabel("영상 연결 대기")
+        self.vacancy_empty.setObjectName("vacancyEmpty")
         self.vacancy_empty.setWordWrap(True)
         vacancy_box.addWidget(self.vacancy_empty)
         self.vacancies = QListWidget()
+        self.vacancies.setObjectName("vacancyList")
         self.vacancies.setAccessibleName("빈자리 위치 선택")
         self.vacancies.setToolTip("번호를 누르면 해당 주차면이 보이는 모든 CCTV에 위치를 표시합니다.")
         self.vacancies.currentItemChanged.connect(lambda *_: self.refresh())
@@ -507,7 +579,10 @@ class Window(QMainWindow):
         page.addLayout(middle, 1)
         self.arrange(range(1, 5))
 
-        tools = QHBoxLayout()
+        action_bar = QFrame()
+        action_bar.setObjectName("actionBar")
+        tools = QHBoxLayout(action_bar)
+        tools.setContentsMargins(8, 6, 8, 6)
         self.overlay = QCheckBox("인식 표시")
         self.vehicles = QPushButton("차량 인식 켜짐")
         self.vehicles.setObjectName("vehicles")
@@ -535,13 +610,15 @@ class Window(QMainWindow):
         self.reset.clicked.connect(self.rediscover)
         tools.addWidget(self.link)
         self.ground_link = QPushButton("공통 지도 자동 연결")
+        self.ground_link.setObjectName("groundLink")
         self.ground_link.setToolTip("각 화면에서 같은 기준 주차면을 하나씩 고른 뒤 다른 칸의 연결 후보를 찾습니다.")
         self.ground_link.clicked.connect(self.select_ground_seed)
         tools.addWidget(self.ground_link)
         tools.addWidget(self.reset)
-        page.addLayout(tools)
+        page.addWidget(action_bar)
         self.note = QLabel(MONITOR_NOTE)
-        self.note.setTextFormat(Qt.TextFormat.PlainText)
+        self.note.setObjectName("legend")
+        self.note.setTextFormat(Qt.TextFormat.RichText)
         self.note.setWordWrap(True)
         page.addWidget(self.note)
         self.controls(False)
@@ -1087,20 +1164,7 @@ def main():
     app = QApplication(sys.argv)
     app.setWindowIcon(QIcon(str(APP_DIR / "앱이미지.png")))
     app.setStyle("Fusion")
-    app.setStyleSheet("""
-        QWidget { font-family: 'Malgun Gothic'; font-size: 10pt; }
-        QMainWindow { background: #f2f5f6; }
-        QLabel { color: #192b38; }
-        QLabel#title { font-size: 21pt; font-weight: 700; }
-        QLabel#cameraTitle { font-weight: 700; color: #16364c; }
-        QLabel#lotCounts { font-weight: 700; color: #125346; }
-        QFrame#camera, QFrame#vacancyPanel { background: white; border: 1px solid #c8d4d9; border-radius: 6px; }
-        QListWidget::item { padding: 5px 2px; }
-        QListWidget::item:selected { background: #145e57; color: white; }
-        QPushButton { padding: 4px 11px; min-height: 21px; }
-        QPushButton#vehicles:checked { background: #ddf3ee; color: #125346; border: 1px solid #69a99b; border-radius: 4px; }
-        QPushButton#primary:enabled { background: #11665f; color: white; border-radius: 4px; padding: 6px 13px; }
-    """)
+    app.setStyleSheet(MONITOR_STYLE)
     window = Window()
     window.show()
     return app.exec()

@@ -92,9 +92,6 @@ class AppShell(QMainWindow):
         self.model_list = QListWidget()
         self.model_list.setMinimumHeight(140)
         self.model_list.currentItemChanged.connect(lambda item, _: self.select_model(item, from_user=True))
-        self.model_list.itemClicked.connect(
-            lambda item: self.monitor.preview_current_model(item.data(Qt.ItemDataRole.UserRole))
-        )
         nav_layout.addWidget(self.model_list)
 
         infer_form = QFormLayout()
@@ -105,9 +102,12 @@ class AppShell(QMainWindow):
         self.conf_box.setSingleStep(0.025)
         self.conf_box.setDecimals(3)
         self.conf_box.setValue(0.375)
-        self.conf_box.setToolTip("이 점수보다 낮은 검출은 화면에 나오지 않습니다. 모델을 다시 학습하지 않습니다.")
+        self.conf_box.setToolTip(
+            "주차칸 모델에서 이 점수보다 낮은 검출은 버립니다. 차량 탐지 임계값(0.35)과는 별개이며 "
+            "모델을 다시 학습하지 않습니다."
+        )
         self.conf_box.valueChanged.connect(self._apply_inference_options)
-        infer_form.addRow("임계값", self.conf_box)
+        infer_form.addRow("주차칸 임계값", self.conf_box)
         nav_layout.addLayout(infer_form)
 
         layout.addWidget(nav)
@@ -149,7 +149,7 @@ class AppShell(QMainWindow):
             DETECTOR.use(model["kind"], model["path"], model["label"])
         occupancy = model["kind"] == "occupancy"
         if from_user or changed:
-            self.monitor.on_model_selected(model, preview=from_user)
+            self.monitor.on_model_selected(model, show=from_user)
         if occupancy:
             self.status.showMessage(f"주차칸 모델 선택 · {model['label']}")
         elif model["kind"] == "cnn":
@@ -159,7 +159,6 @@ class AppShell(QMainWindow):
 
     def _apply_inference_options(self, *_args):
         DETECTOR.set_inference(conf=float(self.conf_box.value()))
-        self.monitor.update_live_inference()
 
     def _set_status(self, msg: str):
         self.status.showMessage(msg)

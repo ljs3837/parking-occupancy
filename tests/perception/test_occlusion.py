@@ -8,8 +8,9 @@ class OcclusionTests(unittest.TestCase):
         image = np.full((200,200,3),220,np.uint8)
         polygons = [{"points": [[.2,.2],[.8,.2],[.8,.8],[.2,.8]]}]
         saved = copy.deepcopy(polygons)
-        result, count = occlude_slots(image,polygons,seed=2)
-        again, _ = occlude_slots(image,polygons,seed=2)
+        # Seed 3 starts below the augmentation's 20% selection threshold.
+        result, count = occlude_slots(image,polygons,seed=3)
+        again, _ = occlude_slots(image,polygons,seed=3)
         self.assertEqual(count,1)
         self.assertTrue(np.array_equal(result,again))
         self.assertTrue(np.all(image == 220))

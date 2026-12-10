@@ -21,6 +21,8 @@ from parking.app.paths import ROOT
 NAMES = ("CAM01", "CAM02", "CAM03", "CAM04")
 SIZE = (1280, 720)
 DEFAULT_CONFIG = ROOT / "configs/carla_town04_cctv.json"
+NEIGHBORHOOD_CONFIG = ROOT / "configs/carla_neighborhood_cctv.json"
+LARGE_CONFIG = ROOT / "configs/carla_large_cctv.json"
 RPC_TIMEOUT = 5.0
 
 
@@ -132,11 +134,20 @@ def camera_rig(carla, client, config, fps, stop_event=None, *, allow_idle_sync=F
         blueprint.set_attribute("image_size_y", str(SIZE[1]))
         blueprint.set_attribute("fov", str(config["horizontal_fov"]))
         queues = []
+        sensor_ids = []
+
+        def destroy_sensors():
+            # At startup the client might not have seen the first snapshot of
+            # a new sensor yet. The server can still destroy it by actor ID.
+            if sensor_ids:
+                client.apply_batch_sync([carla.command.DestroyActor(i) for i in sensor_ids], False)
+
+        cleanup.callback(destroy_sensors)
         for cam in config["cameras"]:
             _check_stop(stop_event)
             blueprint.set_attribute("role_name", cam["name"])
             sensor = world.spawn_actor(blueprint, camera_transform(carla, cam))
-            cleanup.callback(sensor.destroy)
+            sensor_ids.append(sensor.id)
             queue = Queue()
             sensor.listen(queue.put)
             cleanup.callback(sensor.stop)
@@ -208,10 +219,21 @@ def open_cameras(host, port, config, fps, *, moving_cars=False, stop_event=None,
         world, queues = cleanup.enter_context(camera_rig(carla, client, config, fps, stop_event,
                                                          allow_idle_sync=allow_idle_sync))
         traffic = None
+        configured_bays = config.get("scenario") in ("neighborhood", "market")
+        if config.get("scenario") == "market":
+            from .carla_market_scene import open_market_extension
+            cleanup.enter_context(open_market_extension(world))
+        if configured_bays:
+            from .carla_neighborhood_scene import neighborhood_scene
+            cleanup.enter_context(neighborhood_scene(client, world, config))
         if moving_cars:
-            from .carla_actors import parking_traffic
             _check_stop(stop_event)
-            traffic = cleanup.enter_context(parking_traffic(client, world))
+            if configured_bays:
+                from .carla_neighborhood_traffic import neighborhood_traffic
+                traffic = cleanup.enter_context(neighborhood_traffic(client, world, config))
+            else:
+                from .carla_actors import parking_traffic
+                traffic = cleanup.enter_context(parking_traffic(client, world))
         for _ in range(fps * (2 if traffic else 1)):
             next_frames(world, queues, stop_event)
         if traffic:
@@ -220,11 +242,11 @@ def open_cameras(host, port, config, fps, *, moving_cars=False, stop_event=None,
 
 
 @contextmanager
-def live_frames(stop_event, host="127.0.0.1", port=2000, fps=15):
+def live_frames(stop_event, host="127.0.0.1", port=2000, fps=15, *, config_path=DEFAULT_CONFIG):
     """Yield an iterator of (CARLA frame ID, four BGR arrays); stop_event ends acquisition."""
     def frames():
         try:
-            with open_cameras(host, port, load_config(DEFAULT_CONFIG), fps, moving_cars=True,
+            with open_cameras(host, port, load_config(config_path), fps, moving_cars=True,
                               stop_event=stop_event) as session:
                 for index in count():
                     started = time.monotonic()

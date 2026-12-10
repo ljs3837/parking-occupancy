@@ -1,0 +1,386 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>주차장 관제 프로젝트 개발 및 재현 가이드</title><style>
+:root{color-scheme:light dark;--bg:#fbfcfd;--fg:#17232d;--muted:#53636e;--accent:#106159;--panel:#eef4f6;--border:#cdd9df}
+@media(prefers-color-scheme:dark){:root{--bg:#161e25;--fg:#edf3f6;--muted:#bccbd4;--accent:#80dcd0;--panel:#222e37;--border:#465460}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.72 system-ui,"Malgun Gothic",sans-serif;overflow-wrap:anywhere}
+main{max-width:820px;margin:auto;padding:clamp(16px,4.5vw,36px)}
+h1,h2,h3{line-height:1.32;word-break:keep-all;overflow-wrap:anywhere}
+h1{font-size:clamp(1.65rem,6vw,2.65rem);margin:.4em 0}
+h2{font-size:clamp(1.28rem,4.7vw,1.75rem);margin-top:2.2em;border-bottom:1px solid var(--border);padding-bottom:.35em}
+h3{margin-top:1.6em}
+a{color:var(--accent)}
+nav,pre,blockquote{background:var(--panel);border:1px solid var(--border);border-radius:9px;padding:12px 15px}
+nav summary{font-weight:700;cursor:pointer}
+nav ul,ol,ul{padding-left:1.4em}
+nav a{display:inline-block;padding:.25em 0}
+.table-wrap,pre{overflow:auto;max-width:100%}
+table{border-collapse:collapse;min-width:510px;width:100%;font-size:.94rem}
+th,td{border:1px solid var(--border);padding:.55em .7em;text-align:left;vertical-align:top}
+th{background:var(--panel)}
+code{font-size:.9em;font-family:ui-monospace,Consolas,monospace}
+p code,td code,li code{background:var(--panel);padding:.08em .2em;border-radius:3px}
+pre{white-space:pre;overflow-wrap:normal}
+blockquote{margin:1em 0;color:var(--muted)}
+</style></head><body><main><h1>주차장 관제 프로젝트 개발 및 재현 가이드</h1>
+<p>기준일 2026-12-09 · 저장소 <code>ljs3837/parking-occupancy</code> · 기준 브랜치 <code>main</code> · 커밋 <code>70b695b0913c58fea448f8b6893911264cba09c1</code></p><nav aria-label="Contents"><details open=""><summary>목차</summary><ul><li><a href="#chapter-1">1. 처음부터 현재까지의 개발 순서</a></li><li><a href="#chapter-2">2. 환경과 도구</a></li><li><a href="#chapter-3">3. 설치, 실행, 동일 파일 확인</a></li><li><a href="#chapter-4">4. 학습 자료와 색인 구조</a></li><li><a href="#chapter-5">5. 학습 방법과 모델</a></li><li><a href="#chapter-6">6. 추론, 차량 점유, 실시간 표시</a></li><li><a href="#chapter-7">7. 같은 주차면 찾기</a></li><li><a href="#chapter-8">8. CARLA 영상과 재생 자료</a></li><li><a href="#chapter-9">9. 시연 및 시험 절차</a></li><li><a href="#chapter-10">10. LLM에 입력할 재현 지시</a></li><li><a href="#chapter-11">참고 위치</a></li></ul></details></nav>
+<p>이 프로젝트는 최대 네 대의 고정 CCTV에서 주차면의 윤곽을 찾고, 차량이 어느 칸을 점유하는지 판정하며, 여러 카메라에 보이는 동일한 물리적 주차면을 공통 ID로 집계한다. 개발·학습용 PyQt 앱과 운영자용 주차장 모니터가 같은 추론 코드를 공유한다. 실제 CCTV를 목표로 개발했고, 동기화된 CARLA 영상으로 설치 환경 없이 비교와 시연을 할 수 있게 구성했다.</p>
+<p>동작을 가장 정확히 재현하는 입력은 <strong>이 문서, 기준 커밋의 전체 소스, 공개된 모델 체크포인트, 재생용 영상</strong>이다. 이 문서만으로 구조와 기능을 재구현할 수는 있지만 학습 가중치와 영상 픽셀을 복원하려면 해당 원본 파일이 필요하다. 모델을 다시 학습할 때는 원본 이미지·색인·분할 목록·실행 환경까지 함께 확보해야 한다.</p>
+<h2 id="chapter-1">1. 처음부터 현재까지의 개발 순서</h2>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>단계</th>
+<th>구현과 선택 이유</th>
+<th>저장소 기준</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>프로젝트 시작</td>
+<td>인식, 다중 카메라 통합, 관제, 정답·평가를 나누고 Python으로 시작했다. 카메라별 관측과 물리적 칸 ID를 분리해 같은 칸을 여러 번 세는 문제를 막았다.</td>
+<td><code>77a9f9b8f</code>, <code>docs/architecture.md</code>, <code>docs/data-contract.md</code>, <code>configs/</code></td>
+</tr>
+<tr>
+<td>데이터와 색인</td>
+<td>PKLot과 자체 영상을 가져오고, 원본 전체 이미지에서 주차면 윤곽을 직접 확인·수정하는 PyQt6 편집기를 만들었다. 자동 색인을 고치는 비용과 카메라별 시점 차이를 처리하려고 다각형 편집과 폴더별 로딩을 붙였다.</td>
+<td><code>020046bf3</code>, <code>800141443</code>, <code>83ecb0fd8</code>, <code>src/parking/app/annotator/</code></td>
+</tr>
+<tr>
+<td>초기 모델</td>
+<td>자리 점유 CNN과 YOLO 파인튜닝을 시도했다. 전체 CCTV 운영은 주차칸 위치 검출과 차량 검출을 분리하는 구조로 발전했다. 은폐·원근·사각형 왜곡을 비교하기 위해 Seg, Pose, OBB와 선 보정 실험도 수행했다.</td>
+<td><code>a82a395ad</code>, <code>647febe43</code>, <code>e5c0581d0</code></td>
+</tr>
+<tr>
+<td>개발용 관제 앱</td>
+<td>파일 선택, 여러 CCTV 재생, 모델 교체, 주차면 레이아웃 적용과 편집, 차량 인식 토글, 학습 탭을 추가했다. 고정 카메라의 동일한 주차면을 매 프레임 새로 찾을 필요를 줄였다.</td>
+<td><code>599bff7f</code>, <code>4bb951460</code>, <code>942f58b9c</code>, <code>src/main.py</code></td>
+</tr>
+<tr>
+<td>학습 자료 정리</td>
+<td>CNRPark/MetaPKLot 경로와 대표 프레임을 처리하고, GoPro·CCTV·CARLA에 색인을 추가했다. 빈 라벨 네거티브, 카메라 반복 제한, 검증 분할, CCTV 화질 저하·가림 및 작은 칸 처리로 학습 입력을 개선했다.</td>
+<td><code>43006cbda</code>, <code>cb76ba194</code>, <code>87a996c39</code>, <code>561ed456f</code>, <code>41a271813</code></td>
+</tr>
+<tr>
+<td>CARLA 시연</td>
+<td>같은 주차장을 네 대가 같은 프레임으로 보게 했다. 기존 주차장, 여러 방향의 소형 안뜰, 대형 시장, 평가용 신규 장면으로 규모·가림·차량 움직임을 바꿔 점검했다.</td>
+<td><code>d31b1ea01</code>, <code>d87cbedb1</code>, <code>da85351e0</code>, <code>55e770afe</code></td>
+</tr>
+<tr>
+<td>서비스용 모니터</td>
+<td>주소 연결과 CARLA 시연, 빈자리 선택·강조, 2~4대 수동 연결·해제, 최대 8배 확대, 녹화 파일, 네 점 추가·삭제를 별도 창으로 묶었다. 통합 앱의 학습·색인과 운영자의 반복 작업을 분리했다.</td>
+<td><code>8078bf458</code>, <code>40a769d83</code>, <code>89697bb49</code>, <code>parking-user-app/</code></td>
+</tr>
+<tr>
+<td>공통 지도·연결 검토</td>
+<td>바닥 좌표 정렬, 기준 칸 선택, 연관 후보 미리보기, 놓친 연결의 수동 보충과 최종 저장을 연결했다. 카메라 시점 차이와 반복 주차선으로 생긴 오연결을 저장 전에 검토할 수 있다.</td>
+<td><code>70b695b09</code></td>
+</tr>
+</tbody>
+</table></div>
+<p><code>su</code>에 배포한 앱 기준은 <code>94368afb2758b5fa83a13860740d591cf2227e97</code>이다. 그 브랜치에는 앱과 필요한 녹화본·모델을 추가했다. 위 <code>main</code>의 마지막 커밋은 <code>parking-user-app/</code> 7개 파일만 변경했다. 앱 재현 기준은 <code>main</code>을 우선 사용한다.</p>
+<h2 id="chapter-2">2. 환경과 도구</h2>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>항목</th>
+<th>확인된 실행 환경과 역할</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>플랫폼</td>
+<td>Windows, PowerShell, VS Code, Git/GitHub. 실행용 Python은 프로젝트 <code>.venv\Scripts\python.exe</code>이며 Windows GUI 바로가기는 같은 환경의 <code>pythonw.exe</code>를 사용한다.</td>
+</tr>
+<tr>
+<td>Python·GPU</td>
+<td>Python 3.11.18 64비트. NVIDIA GeForce RTX 4060 Ti, VRAM 16380 MiB, 드라이버 610.88. <code>torch 2.11.0+cu128</code>, <code>torchvision 0.26.0+cu128</code>. 일부 과거 학습 모델 이름의 <code>m1-pro</code>는 Apple MPS 환경을 뜻한다. <code>yolo_device()</code>가 CUDA, MPS, CPU를 선택한다.</td>
+</tr>
+<tr>
+<td>딥러닝</td>
+<td>Ultralytics 8.4.215, YOLO Segmentation·Pose·OBB 실험, COCO YOLOv8n 차량 검출, LightGlue와 SuperPoint 사전학습 가중치.</td>
+</tr>
+<tr>
+<td>영상·기하</td>
+<td>OpenCV 5.1.0.95, NumPy 2.4.6, SciPy 1.17.1, Pillow 13.0.0. OpenCV는 MP4, 영상 보정, 윤곽, 호모그래피, SIFT/RANSAC에 사용한다. SciPy <code>linear_sum_assignment</code>는 일대일 후보 배정에 사용한다.</td>
+</tr>
+<tr>
+<td>UI·영상 출처</td>
+<td>PyQt6 6.12.1, PyAV 18.1.0, psutil 7.2.2, CARLA Python SDK/서버 0.9.16. PyAV는 네트워크 영상의 열기·디코딩·재연결에 쓰고 psutil은 시연 서버의 리스너 소유 프로세스를 확인한다.</td>
+</tr>
+<tr>
+<td>보조 의존성</td>
+<td>LightGlue의 Git 리비전 <code>5a650c444718caffc2669dc0094cde908f42dd73</code>, 설치 메타데이터 버전 0.0, Kornia 0.9.2. 데이터 도구로 FiftyOne, Hugging Face Hub, KaggleHub, PyYAML 등을 사용한다. 목록은 두 requirements 파일을 기준으로 한다.</td>
+</tr>
+<tr>
+<td>저장</td>
+<td>관제 JSON, 새 앱의 Windows 계정 DPAPI 암호화 CCTV 주소 저장, 임시 파일 후 원자적 교체. 앱 프로필은 <code>%LOCALAPPDATA%\ParkingUserApp</code>에 저장하고, 테스트는 <code>PARKING_USER_DATA_DIR</code>로 분리한다.</td>
+</tr>
+<tr>
+<td>개발·검증</td>
+<td>pytest, Qt offscreen/QTest, Git 커밋 및 해시 대조. CARLA 녹화·연결 진단은 OpenCV와 Python으로 시각화했다.</td>
+</tr>
+</tbody>
+</table></div>
+<p>Conda의 <code>base</code>와 <code>deepml312</code>는 이 PC에 별도로 있으며, 주차장 앱 실행 기준은 저장소 <code>.venv</code>다. <code>.env</code>는 로컬 설정 파일이며 재현 문서에는 실제 값이나 CCTV 인증 URL을 넣지 않는다. 기존 팀 README에는 Python 3.11 Conda 환경 <code>parking</code>으로 실행하는 예시도 있다.</p>
+<h2 id="chapter-3">3. 설치, 실행, 동일 파일 확인</h2>
+<p>PowerShell에서 다음 명령을 실행한다. 재현 환경에 CUDA용 PyTorch를 새로 설치할 때는 실제 호환되는 NVIDIA 드라이버와 PyTorch CUDA 배포본을 확인한 뒤 이 문서에 기록된 버전과 맞춘다. 기존 학습 환경이 있으면 새 환경 생성 단계를 생략한다.</p>
+<pre tabindex="0"><code class="language-powershell">git clone https://github.com/ljs3837/parking-occupancy.git
+Set-Location parking-occupancy
+git checkout 70b695b0913c58fea448f8b6893911264cba09c1
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r parking-user-app\requirements.txt
+.\.venv\Scripts\python.exe -B src\main.py
+.\.venv\Scripts\python.exe -B parking-user-app\app.py
+</code></pre>
+<p>마지막 두 줄은 각각 통합 앱과 사용자 모니터를 별도로 열기 위한 명령이다. 사용자 모니터 배포본의 <code>parking-user-app/주차장 모니터.cmd</code>도 실행할 수 있다. PC의 바탕화면 바로가기 <code>.lnk</code>는 로컬 절대 경로를 쓰고, 배포 파일인 PNG와 ICO는 저장소에 있다. 바탕화면에 형제 폴더 형태로 놓은 앱도 <code>app_paths.py</code>가 <code>parking-occupancy</code>를 찾아 공유 코드를 가져온다.</p>
+<p>사용자 앱은 <code>requirements.txt</code>에 선언된 공식 LightGlue 패키지를 쓴다. 자동 특징점 경로를 처음 실행하면 SuperPoint와 LightGlue 가중치를 Torch Hub 캐시에 내려받을 수 있다. CARLA 시연은 CARLA 서버 설치가 필요하며 기본 탐색 위치는 <code>%LOCALAPPDATA%\CARLA\0.9.16</code>이다. 다른 위치라면 <code>CARLA_ROOT</code>로 지정한다. 저장된 MP4 재생에는 서버가 필요 없다. 사용자 앱이 CARLA 시연을 실행할 때는 비어 있는 포트에 전용 프로세스를 기동하고 종료 시 그 인스턴스를 정리한다.</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>파일</th>
+<th>SHA-256</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>models/yolo_spaces/yolo_rtx-4060-ti_12.pt</code></td>
+<td><code>F8AFB5E578706E5F2C0E8EA376F9AAFB759CD21B4F1D4782912298DE89D52DB5</code></td>
+</tr>
+<tr>
+<td><code>models/yolo_spaces/yolo_rtx-4060-ti_13.pt</code></td>
+<td><code>099F4B28959C77067EE3275F05D222833992748E7294E6D535C35EDC6B35FD9E</code></td>
+</tr>
+<tr>
+<td><code>models/yolo_spaces/yolo_rtx-4060-ti_14.pt</code></td>
+<td><code>B5B0CA6D5D4A055B433361A43DCEC5CABA3CA19C1830572E05710F6B67C4BC66</code></td>
+</tr>
+<tr>
+<td><code>models/yolo_spaces/yolo_m1-pro_12.pt</code></td>
+<td><code>1365332901D4E0EA091ECE192C7DEC25C4DB89C9367703FF9B50488ADB17C47A</code></td>
+</tr>
+<tr>
+<td><code>yolov8n.pt</code></td>
+<td><code>F59B3D833E2FF32E194B5BB8E08D211DC7C5BDF144B90D2C8412C47CCFC83B36</code></td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="chapter-4">4. 학습 자료와 색인 구조</h2>
+<h3>데이터 수집과 선별</h3>
+<ul>
+<li><strong>PKLot</strong>은 Hugging Face의 Voxel51/FiftyOne 자료를 읽는 경로가 있다. <strong>Kaggle</strong> 변환기는 주차장 검출 XML, 탑뷰 데이터, MMU 분할 라벨 등에 대응한다. 변환기 지원 여부와 실제 특정 학습에 사용한 폴더는 별개다.</li>
+<li><strong>CNRPark/MetaPKLot</strong>은 전체 카메라 영상과 주차면 좌표 메타데이터를 조합해 읽는다. 원본 <code>cnrpark</code>와 대표 장면 <code>cnrpark_subset</code>을 지원하며, 옮긴 로컬 색인이 있으면 우선하고 같은 파일명의 중복을 줄인다. 화면 아래에서 바라보는 블랙박스·탑뷰는 프로젝트의 주 대상인 높은 CCTV 구도와 달라 학습 자료 정리 과정에서 제외 대상으로 다뤘다.</li>
+<li><strong>자체 자료</strong>는 <code>cctv</code>, <code>cctv_image</code>, <code>rois_gopro</code> 등이다. Git에 주석이 있어도 해당 원본 이미지가 따로 필요할 수 있다. 같은 경로의 이미지가 없으면 색인만으로 학습할 수 없으므로, 폴더별 색인 수와 이미지 매칭 수를 확인한다.</li>
+<li><strong>CARLA 학습 스틸</strong>은 주차선이 보이는 CCTV 높이의 원래 맵 주차장과 선명한 노상 구역에서 수집했다. 한 장소에서 4시점, 원래 목표 24곳·96개 개별 640×360 이미지였으며 <code>sy/ch/ts</code>로 나눠 검토했다. 별도 추가 스틸은 <code>sy/ts/ch/js</code>로 나뉘었고 <code>js</code>에는 주차면이 많은 시장 장면을 모았다. 저장소의 통합 색인 경로는 <code>data/annotations/CARLA_주차장24곳_CCTV_96장/</code>이다. 납품 뒤 가려진 장면 삭제와 색인 경로 이동이 있었으므로 최종 학습 수는 실제 manifest로 확인한다.</li>
+<li><strong>Negative Sample</strong>은 주차면이 없는 배경의 정상적인 학습 예다. 해당 폴더의 무색인 이미지를 받아들이거나 명시적 빈 폴리곤 색인을 읽고, YOLO용 빈 라벨 파일을 만든다. 주차면이 있는데 색인이 빠진 사진을 네거티브로 취급하면 오학습이 생길 수 있다.</li>
+</ul>
+<h3>폴리곤과 편집</h3>
+<p>이미지 기준 좌표는 <code>[x / width, y / height]</code>로 정규화한다. 색인 파일은 대체로 <code>data/annotations/&lt;이미지의 data 기준 상대 경로&gt;.json</code>에 저장한다. <code>src/parking/app/annotator/io.py</code>가 색인·외부 형식·경로를 처리하고, <code>canvas.py</code>가 선택, 네 점 그리기, 꼭짓점 드래그, 확대, 삭제, 되돌리기를 맡는다. 세그멘테이션 학습용 라벨은 <strong>한 줄에 하나의 주차면</strong>이며 단일 클래스 0 뒤에 정규화된 다각형 점을 쓴다. 원본의 점유 태그는 주차면 모양을 배우는 이 단일 클래스 모델과 분리한다. 차량에 가린 부분의 전체 윤곽을 확정할 수 없는 경우 데이터 검토에서 제외하거나 가림을 기록한다.</p>
+<p><code>prepare.py</code>는 로컬 색인, PKLot, Kaggle, MetaPKLot 및 네거티브를 선택 폴더 기준으로 병합한다. <code>configs/val_split.json</code>의 검증 목록을 우선하고, 자동 목록 생성 시 기본 검증 비중은 20%다. 비슷한 고정 카메라 데이터는 학습 쪽 동일 카메라 폴더당 최대 40장, seed 42의 반복 제한을 사용한다. 원근·가림·저화질 변형은 원본과 분리한 학습 복사본에 적용한다. 지정한 <code>min_slot_px</code>보다 작으면, 학습 입력 해상도에서 회전 사각형의 짧은 변을 검사해 회색 마스킹하고 해당 라벨을 제외한다. 이 처리는 학습과 검증 모두에 적용되므로 제외 기준이 다른 점수끼리는 같은 검증 과제로 해석할 수 없다.</p>
+<h2 id="chapter-5">5. 학습 방법과 모델</h2>
+<p>기본 업무 흐름은 <strong>정규화된 주차면 폴리곤 준비 → YOLO 데이터 YAML 및 이미지·라벨 생성 → YOLO Seg 파인튜닝 → 검증 → best.pt 배포 → 기존 앱에 추론 모델 선택</strong>이다. <code>src/parking/training/yolo_ft.py</code>의 <code>train_yolo()</code>가 <code>prepare.build_yolo_dataset()</code>을 부르고, Ultralytics 학습을 실행해 <code>models/_runs/…/weights/best.pt</code>를 배포 위치에 복사한다. 모델 옆 TXT에 증강·파일·환경·평가지표를 남긴다. 중지를 누르면 콜백이 중지하고 확보된 best 가중치를 저장한다. 기본 학습은 재개가 아닌 새 run이며, 같은 시작 가중치를 사용하는 것과 옵티마이저 상태까지 이어서 학습하는 것은 구별한다.</p>
+<h3>실제로 사용한 모델</h3>
+<ul>
+<li><strong>사용자 모니터 기본 주차면 모델</strong>은 <code>yolo_rtx-4060-ti_13.pt</code>이다. 폴더 <code>models/yolo_spaces</code>의 모델을 선택할 수 있고 앱은 마지막 선택을 저장한다. 13번과 14번은 <code>yolo_m1-pro_12.pt</code>에서 이어서 초기화한 YOLO segmentation 모델이다.</li>
+<li><strong>차량 모델</strong>은 COCO <code>yolov8n.pt</code>이며 car, motorcycle, bus, truck을 다룬다. 주차면 모델과 별도로 추론해 점유에 활용한다. 차량의 색·차종·방향을 결합한 동일 차량 판별은 실험 아이디어로 논의했으며 현재 공통 ID의 필수 입력에는 포함하지 않았다.</li>
+<li><strong>Pose</strong>는 주차면의 네 모서리를 순서가 있는 keypoint로 예측하기 위한 실험이다. <code>scripts/trial_slot_pose.py</code>, <code>models/yolo_corners</code>와 학습 코드가 관련된다. 모서리 순서가 바뀔 수 있어 pose 학습은 좌우 뒤집기를 끈다. <strong>OBB</strong>는 회전 사각형 표현을 시험한 방식이다. 원근이 강한 CCTV면에서는 모든 투영 윤곽을 회전 직사각형에 잘 맞출 수 없어 운영 기본은 폴리곤 Seg로 유지했다.</li>
+<li><strong>YOLO11s 별도 실험</strong>은 <code>yolo11s-seg.pt</code>에서 25 epoch, batch 4, imgsz 640, freeze 10, AdamW 0.0003으로 시작했다. 학습 원본 25장·546칸을 전체/ROI/가림/배경 복사본 60장으로 구성했고 검증 원본은 4장·76칸이었다. 10 epoch 추가 미세조정에서 별도 카메라 정답 검출은 19→16, 오탐은 3→9로 변해 1차 모델을 유지했다. 이 실험은 팀 앱의 선호 모델 설정과 연관되며, 새 앱의 RTX 13번 기본값과 혼동하지 않는다. 자세한 환경·분할·CSV는 <code>docs/experiments/yolo11s/</code>에 있다.</li>
+</ul>
+<h3>RTX 모델별 기록</h3>
+<p>세 모델 모두 30 epoch, batch 8, imgsz 640, patience 10, CUDA 0 RTX 4060 Ti, 검증 73장으로 기록돼 있다. 기본 증강은 <code>degrees=10</code>, <code>perspective=0.0005</code>, <code>scale=0.4</code>, <code>translate=0.03</code>, <code>mosaic=0</code>이다. 원근·크기 차이를 조금씩 주면서도 화면의 주차장 구조를 유지하려고 Mosaic을 끈 설정이다.</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>모델</th>
+<th>데이터/차이</th>
+<th style="text-align:right">마스크 mAP50</th>
+<th style="text-align:right">마스크 mAP50–95</th>
+<th style="text-align:right">박스 mAP50</th>
+<th style="text-align:right">박스 mAP50–95</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>RTX 12</td>
+<td><code>carla주차장</code> 이름의 학습 그룹 사용, 작은 칸 제외 꺼짐</td>
+<td style="text-align:right">0.7376</td>
+<td style="text-align:right">0.4401</td>
+<td style="text-align:right">0.7909</td>
+<td style="text-align:right">0.5262</td>
+</tr>
+<tr>
+<td>RTX 13</td>
+<td>CARLA 24곳 색인 그룹, 작은 칸 제외 꺼짐, 사용자 앱 기본</td>
+<td style="text-align:right">0.7354</td>
+<td style="text-align:right">0.4436</td>
+<td style="text-align:right">0.7843</td>
+<td style="text-align:right">0.5301</td>
+</tr>
+<tr>
+<td>RTX 14</td>
+<td>13번과 같은 그룹 이름, 학습·검증에서 짧은 변 8px 미만 마스킹</td>
+<td style="text-align:right">0.8183</td>
+<td style="text-align:right">0.5008</td>
+<td style="text-align:right">0.8436</td>
+<td style="text-align:right">0.5809</td>
+</tr>
+</tbody>
+</table></div>
+<p>RTX 13·14번의 선택 그룹은 <code>CARLA_주차장24곳_CCTV_96장</code>, <code>Negative Sample</code>, <code>cctv</code>, <code>cctv_image</code>, <code>cnrpark</code>, <code>cnrpark_subset</code>, <code>rois_gopro</code>이다. 14번 수치는 검증 라벨 처리 조건이 바뀐 결과이므로 순위 비교에는 <strong>같은 원본 검증 세트에서 동일한 작은 칸 포함 기준</strong>이 필요하다. 앱이 13번을 쓰는 것은 사용자 요청에 따른 기본값이다.</p>
+<p>다음 호출로 13번에 해당하는 입력 설정을 재현할 수 있다. 당시와 같은 원본 이미지, 색인, 분할, 시작 모델이 있어야 하며 새 출력 번호는 이미 존재하는 가중치에 따라 달라진다. 14번 실험 설정은 <code>min_slot_px=8</code>이다. 사용한 <code>best.pt</code> 파일 자체를 재현하려면 위 SHA-256과 같은 배포본을 사용하는 것이 우선이다.</p>
+<pre tabindex="0"><code class="language-powershell">$env:PYTHONPATH = 'src'
+@'
+from parking.training.yolo_ft import train_yolo
+folders = {
+    "CARLA_\uC8FC\uCC28\uC7A524\uACF3_CCTV_96\uC7A5", "Negative Sample",
+    "cctv", "cctv_image", "cnrpark", "cnrpark_subset", "rois_gopro",
+}
+train_yolo(
+    model_name="models/yolo_spaces/yolo_m1-pro_12.pt",
+    folders=folders, epochs=30, batch=8, imgsz=640, min_slot_px=0,
+    augmentation_overrides={
+        "degrees": 10.0, "perspective": 0.0005, "scale": 0.4,
+        "translate": 0.03, "mosaic": 0.0,
+    },
+)
+'@ | .\.venv\Scripts\python.exe -B -X utf8 -
+</code></pre>
+<h2 id="chapter-6">6. 추론, 차량 점유, 실시간 표시</h2>
+<ol>
+<li><strong>영상 입력</strong>. 통합 앱은 파일·카메라 화면을 관제 탭에서 다룬다. 사용자 앱의 <code>sources.py</code>는 CARLA 라이브, 동기 녹화본, RTSP/RTSPS/HTTP(S)를 받는다. 사용자 녹화는 같은 시작 시각의 파일 2~4개를 선택하고 동일 프레임률에서 가장 짧은 공통 길이를 반복한다. IP 카메라는 연결·디코딩·재시도를 카메라별로 수행하므로 CCTV별 시간 동기화는 설치 환경에서 맞춰야 한다.</li>
+<li><strong>주차면 발견 및 레이아웃</strong>. <code>LiveDetector.predict_views(..., "occupancy")</code>가 Seg·Pose·OBB 출력을 공통 관측으로 넘긴다. <code>space_polygons()</code>가 이를 정규화된 폴리곤으로 바꾼다. 기본 입력 640, 주차면 confidence 0.375이며, 모델 옆 JSON에 설정이 있으면 타일/입력 크기/사각형 근사/직선 보정을 읽는다. 고정 CCTV는 한 번 찾은 레이아웃을 저장하고 재사용한다. 다시 찾기와 주차면 추가·삭제로 수정한다.</li>
+<li><strong>차량과 점유</strong>. <code>LiveDetector.predict_views(..., "coco")</code>의 차량 confidence 기본값은 0.35다. <code>occupancy.py</code>는 차량 마스크가 있으면 하단 접지 띠를 쓰고, 박스가 있으면 밑부분과 좌우 여백을 처리한다. 박스 높이의 약 25%가 접지 띠, 박스 좌우 각각 약 15%를 줄이며, 접지 띠가 가장 많이 겹치는 한 칸에 기본 30% 기준으로 배정한다. 차량 전체 박스가 뒤쪽의 다른 주차면까지 덮는 오류를 줄이기 위해 접지 띠 방식을 도입했다. 상태 전환 필터의 기본 연속 적중 수는 2다.</li>
+<li><strong>다중 카메라 상태</strong>. 같은 <code>space_id</code>를 물리적 한 면으로 본다. 새 모니터는 유효한 관측 중 하나라도 점유면 점유, 점유가 없고 빈자리 근거가 있으면 빈자리, 근거가 없으면 미확인으로 표시한다. 영상이나 분석이 약 5초 이상 오래되면 새 점유 증거로 세지 않는다. 차량 인식을 끄면 주차면 윤곽과 번호를 유지하고 점유 판정은 미확인으로 둔다.</li>
+<li><strong>UI와 쓰레드</strong>. PyQt 이벤트 루프, 획득·분석 쓰레드, 카메라별 최신 프레임 버퍼로 구현했다. 프레임 단위의 무한 큐를 쌓지 않고 최신 결과를 샘플링해 화면에 그린다. 빈자리 목록은 물리적 ID로 중복을 제거하고, 클릭하면 해당 칸의 모든 표시 화면에 노란 테두리를 그린다. 휠/버튼 확대 최대 8배, 드래그 이동, 맞춤 복원과 폴리곤 히트 테스트는 같은 좌표 변환을 쓴다.</li>
+<li><strong>저장과 복구</strong>. 통합 앱 레이아웃은 <code>data/observe/layouts/</code>이며, 사용자 앱 레이아웃은 원본 소스·모델 조합별 <code>layout-&lt;id&gt;.json</code>이다. <code>profiles.py</code>에서 설정을 저장한다. CCTV URL 기억은 Windows DPAPI로 보호하고 영상 소스 프로필은 주소를 그대로 파일명으로 쓰지 않는다. Qt 창 아이콘은 PNG이고 Explorer 바로가기 아이콘은 ICO다.</li>
+</ol>
+<h2 id="chapter-7">7. 같은 주차면 찾기</h2>
+<h3>역사적 자동 방법</h3>
+<p>첫 구현은 <strong>SIFT → BFMatcher의 ratio test → RANSAC 호모그래피 → 주차면 투영 → 다각형 IoU → 카메라 중복 없는 그룹화</strong>였다. 주차면 후보 IoU 기준은 0.45였다. 차량과 반복 주차선에서 생긴 특징점은 서로 다른 물리적 위치라도 맞아 보일 수 있다. 중앙주차장 최초 실험에서는 6쌍 모두 신뢰 기준을 통과하지 못했다. 이후 차량 영역과 배경을 구분하고, 여러 프레임과 실제 주차열의 구조를 비교하는 실험을 했다.</p>
+<p>현재 영상 기반 자동 경로는 <code>parking-user-app/auto_ids.py</code>의 <strong>SuperPoint 최대 2048 특징점과 LightGlue</strong>를 사용한다. 검출 주차면 주변에 영역 마스크를 만들고 차량 박스에 여백을 더해 특징점 탐색에서 가린다. 프레임과 비교용 배경 특징을 추출하고, 12개 이상이며 RANSAC 내부점 비율 35% 이상, 영상 픽셀 허용오차 4와 공간 분산 조건을 만족하는 변환을 사용한다. 약 2초 간격으로 카메라당 최대 5장을 모으고, 같은 크기의 3장 이상으로 중앙값 배경을 만들어 현재 프레임에서 추정한 변환과 대조한다. 주차면 중심에서 두 변환의 90백분위 차이가 <code>max(6 px, 화면 너비×0.008)</code>를 넘으면 보류한다. 서로 잘려 보이는 후보는 양 방향 투영의 화면 경계를 확인한다. 차량을 제외한다는 뜻은 이 정렬 단계에서 가리는 것이며, 차량·점유를 표시하는 관제 기능은 별도다.</p>
+<h3>현재 공통 지도 버튼과 기준 칸</h3>
+<ol>
+<li><strong>버튼 입력</strong>. <code>공통 지도 자동 연결</code>을 누르면 재생 화면마다 그 시점의 고정 프레임이 나온다. 동일한 실제 주차면을 CCTV마다 한 번씩 클릭한다. 기준 면이 보이는 카메라는 2~4대이며 안 보이는 화면은 건너뛴다. 선택한 것은 차량이 아니라 실제 바닥 주차면이다.</li>
+<li><strong>캘리브레이션이 있는 녹화</strong>. <code>ground_map.calibrated_recording()</code>이 중앙·도심안뜰의 설정 파일 또는 파일명과 카메라 목록이 일치하는 recording <code>session.json</code>을 골라낸다. 카메라 origin, look-at에서 구한 forward/right/up 축, 수평 FOV에서 구한 focal 길이, 영상 중심, ground_z를 사용한다. 각 폴리곤 점의 카메라 광선을 주차장 평면과 교차시켜 같은 월드 좌표에 옮긴다. 선택 기준 칸들이 이 투영에서도 같은 후보 그룹으로 확인될 때 해당 캘리브레이션을 이용해 주변 칸까지 찾는다.</li>
+<li><strong>캘리브레이션이 없는 녹화나 실제 CCTV</strong>. 선택 폴리곤을 볼록한 네 꼭짓점으로 근사하고, 카메라별 꼭짓점 시작 위치와 순서 반전의 8가지 조합을 비교한다. 각 가설 아래에서 주변 칸을 투영해 IoU를 계산한다. 이웃 매치가 최소 3개이고 차순위 가설과의 합산 점수 차가 0.65 이상이어야 추가 칸을 제안한다. 애매한 경우 직접 지정한 기준 칸 그룹만 남긴다. 기준점 네 개를 사용자가 따로 찍는 실험과 이 UI는 구별한다. 여기서는 이미 검출된 기준 <strong>칸 하나의 윤곽</strong>을 사용한다.</li>
+<li><strong>일대일 배정과 통합</strong>. 기존 폴리곤 IoU가 0.45 이상인 후보를 Hungarian 계열 일대일 배정으로 고르고, 행·열 차순위 후보와 점수 차가 0.10 이상인 연결을 유지한다. 빈 배정용 더미 열로 판단을 보류할 수 있다. 높은 점수부터 그룹을 합치며 같은 CCTV의 두 칸이 한 그룹에 들어가는 것은 금지한다. 이미 사용자가 확정한 공통 ID를 가능한 한 유지하고, 충돌이 나는 자동 제안은 건너뛴다.</li>
+<li><strong>미리보기, 보충, 확정</strong>. 비교 상태를 진행 창에 표시한다. 결과 창에서 번호가 같은 칸을 확인하고, 놓친 칸은 서로 다른 CCTV에서 클릭해 <strong>선택한 칸 묶기</strong>로 보충한다. 한 화면의 서로 다른 칸을 하나의 ID로 합치려 하면 거절한다. <strong>연결 확인 및 저장</strong>을 눌렀을 때만 세션과 프로필 JSON을 갱신한다. 원본 레이아웃이나 프로필이 분석 도중 바뀌었으면 새로 비교해야 한다. 저장 뒤 재생 영상의 번호와 집계가 갱신된다. 미리보기 취소는 연결을 저장하지 않는다.</li>
+<li><strong>운영 중 수정</strong>. <strong>클릭으로 연결</strong>은 서로 다른 화면에서 2~4개 칸을 선택하고 확인하는 독립 기능이다. <strong>연결 해제</strong>는 고른 CCTV의 한 폴리곤만 그룹에서 빼 새 로컬 번호를 준다. 검출 자체가 빠진 칸은 CCTV의 <strong>주차면 추가</strong>에서 네 꼭짓점을 순서대로 찍어 볼록 사각형을 저장한다. <strong>주차면 편집 → 선택한 칸 삭제 → 저장</strong>은 해당 카메라의 칸만 삭제한다.</li>
+</ol>
+<h3>연구 실험에서 배운 점</h3>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>비교</th>
+<th>기록과 해석</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>SIFT·LightGlue 첫 시도</td>
+<td>중앙주차장 첫 시점과 중앙값 배경에 대해 기존 자동 정렬 0쌍 사례가 반복됐다. 동일 코드로 성공했다고 역으로 추정하지 않는다.</td>
+</tr>
+<tr>
+<td>마주 보는 2↔4</td>
+<td>차량 영역 제외 및 오른쪽 180도 진단에서 후보 55개 중 15개가 한 변환에 맞았다. 약 27%라 기준 35% 미만이었다. 모든 쌍을 일괄 180도 돌리는 방식은 앱 기본 처리에서 뺐다.</td>
+</tr>
+<tr>
+<td>원본 1↔3 공통구역</td>
+<td>12시점 비교에서 테스트 조건을 통과한 시점 5개가 있었고, 한 시점에 133 중 63개가 변환에 맞았다. 반복 주차선을 어느 줄로 매칭했는지는 이 숫자로 확정하지 못했다.</td>
+</tr>
+<tr>
+<td>비대칭 잘림</td>
+<td>CCTV 1번 오른쪽·아래, 3번 왼쪽·위를 잘라 동일 조건 비교. SIFT 7/47, LightGlue 58/157, 다른 시점에 LightGlue 변환으로 16/68. 자동 + Hungarian 27쌍, 사람이 고른 바닥점 4쌍 + Hungarian 30쌍. 사진 검토에서 다른 줄 연결이 나왔으므로 이 쌍 수를 정확도로 쓰지 않는다.</td>
+</tr>
+<tr>
+<td>점유 패턴</td>
+<td>연속 4칸을 12시점에서 비교. 후보 1은 94% 일치·같은 변화 4회, 후보 2는 100%·변화 0회와 동점 대안이 있었다. 사용자가 같은 줄이 아니라고 확인했으므로 점유 패턴만으로 성공 판정하지 않는다.</td>
+</tr>
+<tr>
+<td>외곽·주차줄·칸 구조</td>
+<td>CCTV 1번과 3번이 각각 41칸을 검출한 프레임에서 줄 후보는 4개와 2개, 미분류는 15개와 20개였다. 노란 외곽은 검출 칸 분포의 외곽이다. 실제 주차장 경계나 완전한 그래프 매칭을 뜻하지 않는다.</td>
+</tr>
+<tr>
+<td>CARLA 보정 기준</td>
+<td>알려진 카메라 기하로 공통 좌표에 옮긴 50초 프레임 실험에서 CCTV 1–2 25, 1–3 14, 1–4 18, 2–3 20, 2–4 14, 3–4 28쌍을 각각 제안했다. 네 대 합친 별도 그림은 4대 12그룹, 3대 15그룹, 2대 14그룹이었다. 후보 수이며 전체 정답 ID로 정밀도를 측정한 값은 아니다.</td>
+</tr>
+<tr>
+<td>동작 검증</td>
+<td>도심안뜰 실제 영상 프레임으로 1·3·4의 기준 칸에서 주변 포함 23건 제안, 미검출을 재현한 테스트에서 2번에 없는 칸을 새로 만들지 않았다. 사용자 화면 번호는 발견 프레임에 따라 달라져서 폴리곤 위치로 검증했다. 번호 자체를 정답으로 코드에 넣지 않았다.</td>
+</tr>
+</tbody>
+</table></div>
+<p>실제 CCTV 영상만으로 자동 외부 캘리브레이션을 얻거나, 차량 차종·색·방향을 종합한 그래프 최적화로 모든 주차면을 정확히 찾는 단계는 추가 검증 과제다. 겹침이 작은 화면, 자른 영상, 가림, 동일한 줄이 반복되는 장소에서는 애매한 후보를 보류하는 동작 자체가 요구사항이다.</p>
+<h2 id="chapter-8">8. CARLA 영상과 재생 자료</h2>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>녹화 폴더</th>
+<th>장면</th>
+<th>배치·용도</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>20261202-213602-939944</code></td>
+<td>중앙주차장</td>
+<td>Town04_Opt 원래 주차장, 약 64면. 고정 CCTV 4대, 시연 경로 차량. <code>configs/carla_town04_cctv.json</code>, 수평 FOV 75°</td>
+</tr>
+<tr>
+<td><code>20261203-102144-250700</code></td>
+<td>도심안뜰주차장</td>
+<td>Town10HD_Opt, 20면. 직각·사선·단독 칸, 보도·건물·가려짐, 차량 및 보행자. <code>configs/carla_neighborhood_cctv.json</code>, FOV 78°</td>
+</tr>
+<tr>
+<td><code>20261203-152208-827576</code></td>
+<td>대형시장주차장</td>
+<td>Town05, 기존 60면과 추가 48면, 총 108면. <code>configs/carla_large_cctv.json</code>, FOV 80°</td>
+</tr>
+<tr>
+<td><code>20261204-142739-910242</code></td>
+<td>주택가소형주차장</td>
+<td>Town01_Opt, 16면, 평가 전용</td>
+</tr>
+<tr>
+<td><code>20261204-142842-746111</code></td>
+<td>물류창고앞주차장</td>
+<td>Town01_Opt, 18면, 평가 전용</td>
+</tr>
+<tr>
+<td><code>20261204-142938-650242</code></td>
+<td>공원옆주차장</td>
+<td>Town02_Opt, 16면, 평가 전용</td>
+</tr>
+</tbody>
+</table></div>
+<p>모든 경로의 기준은 <code>data/observe/carla/</code>이다. 원래 3세트는 카메라별 120초·15fps·1280×720, 평가 3세트는 120초·15fps·640×360이고 각각 1800프레임이다. 평가 3곳은 원래 맵의 다른 위치에 새 포장·주차선을 만든 시험 장면이며, 고정 주차 차량 5대를 두었다. 평가 3곳에는 입출차 동작이 없다. 사이트의 좌표·카메라·파일 이름은 <code>session.json</code>에 기록된다. 기존 학습 스틸에서 파생한 장소와 평가용 신규 녹화를 구분한다.</p>
+<p>CARLA의 월드 시간을 하나의 클라이언트에서 진행하고, 각 센서 이미지의 동일 월드 frame ID 네 개가 모였을 때 한 묶음으로 읽는다. 정상 루프는 1프레임씩 증가하며, 녹화 저장은 카메라별 MP4와 메타데이터를 만든다. 시연용 차량의 일정은 반복될 수 있지만 라이브는 실행 중인 시뮬레이터 프레임이다. 120초 MP4를 반복하는 녹화 모드와 실행 경로를 구분한다.</p>
+<pre tabindex="0"><code class="language-powershell">.\.venv\Scripts\python.exe -B scripts\record_carla_cctv.py --live --parking-traffic
+.\.venv\Scripts\python.exe -B scripts\record_carla_cctv.py --config configs\carla_neighborhood_cctv.json --parking-traffic --seconds 120 --fps 15
+.\.venv\Scripts\python.exe -B scripts\record_carla_cctv.py --config configs\carla_large_cctv.json --parking-traffic --seconds 120 --fps 15
+</code></pre>
+<p>위 스크립트의 기본 서버 주소는 <code>127.0.0.1:2000</code>이며 서버가 실행 중이고 같은 포트에서 다른 동기 드라이버가 시간을 진행하지 않아야 한다. 원래 CARLA 맵 설치와 추가 맵의 확보 여부는 환경마다 다르다. 배포된 녹화본을 사용하는 편이 첫 시연 재현에 더 직접적이다.</p>
+<h2 id="chapter-9">9. 시연 및 시험 절차</h2>
+<ol>
+<li>사용자 모니터를 열고 <strong>녹화본 재생 → 도심안뜰주차장</strong>을 고른다. 네 화면이 같은 시각을 재생하고 같은 영상 세트의 CCTV 1~4로 읽히는지 본다.</li>
+<li>기본 RTX 13번에서 폴리곤과 차량·점유 표시를 확인한다. 차량 인식 끄기/켜기, CCTV 확대·드래그·맞춤, 빈자리 번호를 눌렀을 때 해당되는 모든 타일의 강조를 확인한다.</li>
+<li><strong>공통 지도 자동 연결</strong>에서 같은 바닥 칸을 2~4화면에서 선택한다. 미검출 화면은 건너뛴다. 비교 진행, 미리보기 공통 번호, 놓친 후보 수동 묶기, 확인 후 네 화면 번호 갱신을 점검한다.</li>
+<li>재접속 후 공통 ID와 레이아웃이 복원되는지 확인한다. 비교 미리보기를 취소했을 때 저장 파일이 바뀌면 안 된다. 다른 모델로 바꿨을 때 영상 연결이 끊기지 않고 각 모델·소스 조합의 레이아웃이 분리되는지 본다.</li>
+<li>검출을 놓친 칸을 네 점으로 추가한 뒤 점유 판정에 들어가는지 확인한다. 잘못 추가한 칸을 편집에서 삭제해 다른 CCTV에 같은 이름으로 남은 폴리곤과 충돌하지 않는지 확인한다.</li>
+<li>영상 연결이 끊긴 화면은 마지막 상태를 빈자리로 집계하지 않는다. 인증이 필요한 실제 CCTV는 주소를 코드나 로그에 쓰지 않고 입력창을 사용한다.</li>
+</ol>
+<p>2026-12-09 기준 커밋에서 실행한 테스트는 <strong>70개 통과, 1개 실패, 15개 하위 테스트 통과</strong>다. 남아 있는 실패는 <code>tests/perception/test_occlusion.py::OcclusionTests::test_partial_deterministic_and_labels_unchanged</code>로, seed 2가 1개 가림을 만들 것이라는 기대와 실제 0개가 달랐다. <code>.\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider</code>로 같은 검사를 실행한다. 실제 연결한 물리 CCTV의 정확도, 별도 실내·야외 주차장 일반화, 물리 주차면 정답 기반 동일 ID 정밀도와 재현율은 추가 검증이 필요하다.</p>
+<h2 id="chapter-10">10. LLM에 입력할 재현 지시</h2>
+<p>아래 문단과 문서 전체를 제공한다. 실행 가능한 소스·모델·영상이 필요하면 기준 커밋의 저장소도 함께 첨부한다.</p>
+<blockquote>
+<p>Python 3.11과 PyQt6으로 이 문서의 고정 CCTV 주차장 앱을 재현하라. 개발용 통합 앱과 운영용 모니터는 주차면 추론·차량 점유 모듈을 공유하고, 운영자용 설정은 별도 저장한다. 2~4대 동기 파일 입력, 실시간 주소 입력, CARLA 동기 센서 입력을 같은 프레임 수신 인터페이스로 제공하라. Seg 폴리곤과 차량 접지 띠로 점유를 계산하고, 같은 물리적 주차면 ID는 한 면으로 세어라. 좌표가 없는 카메라에서 대략적인 특징점 일치나 점유 패턴만으로 ID를 확정하지 마라. 기준 칸을 카메라별로 고를 수 있게 하고, 검증된 캘리브레이션 또는 이웃 검증을 거쳐 후보를 만든 뒤 미리보기 및 수동 보충을 제공하라. 확인 때만 결과를 저장하고 화면 번호를 갱신하라. 동일 화면의 여러 칸을 한 ID로 연결하는 충돌을 막고 누락·잘림·실시간 연결 끊김을 처리하라. 테스트에서는 한 카메라의 기준 칸 미검출, 다른 카메라 조합의 교차 연결, 후보 없음·취소·재접속, 영상별 모델 변경, 수동 추가·삭제를 포함하라. 수치가 기록에 없으면 가정과 재현 결과를 구분하라.</p>
+</blockquote>
+<p>정확한 로직은 <code>parking-user-app/app.py → session.py → recognition.py → ground_map.py/auto_ids.py</code>, <code>src/parking/perception/live.py → occupancy.py</code>, <code>src/parking/training/prepare.py → yolo_ft.py</code> 순서로 읽으면 이어진다. 데이터·모델 결과의 근거는 <code>models/yolo_spaces/*.txt</code>, <code>docs/experiments/yolo11s/</code>, <code>data/observe/carla/*/session.json</code>, 검증 분할 JSON이다.</p>
+<h2 id="chapter-11">참고 위치</h2>
+<ul>
+<li><a href="https://github.com/ljs3837/parking-occupancy/tree/70b695b0913c58fea448f8b6893911264cba09c1">기준 커밋의 저장소</a></li>
+<li><a href="https://github.com/carla-simulator/carla/releases/tag/0.9.16">CARLA 0.9.16</a></li>
+<li><a href="https://github.com/cvg/LightGlue/tree/5a650c444718caffc2669dc0094cde908f42dd73">LightGlue 사용 코드와 모델</a></li>
+<li><a href="https://docs.opencv.org/4.x/d7/dff/tutorial_feature_homography.html">OpenCV 평면 정렬</a></li>
+</ul>
+</main></body></html>

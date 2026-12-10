@@ -1,0 +1,17 @@
+YOLO segment (yolo_m1-pro_12.pt)
+labels: polygon parking_space (occupancy ignored)
+device: CUDA:0 (NVIDIA GeForce RTX 4060 Ti)
+epochs: 30
+batch: 8
+imgsz: 640
+patience: 10
+data: CARLA_주차장24곳_CCTV_96장, Negative Sample, cctv, cctv_image, cnrpark, cnrpark_subset, rois_gopro
+val_images: 73
+val_mask_mAP50: 0.8183
+val_mask_mAP50-95: 0.5008
+val_box_mAP50: 0.8436
+val_box_mAP50-95: 0.5809
+augmentation: degrees=10, perspective=0.0005, scale=0.4, translate=0.03, mosaic=0
+min_slot_px: 8 (train+val masked)
+file: yolo_rtx-4060-ti_14.pt
+source_run: C:\Users\ljs38\OneDrive\바탕 화면\parking-occupancy\models\_runs\yolo_rtx-4060-ti_14\weights\best.pt

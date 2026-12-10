@@ -4,7 +4,7 @@ import math
 import uuid
 
 from PyQt6.QtCore import QPointF, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QCursor, QImage, QPainter, QPen, QPolygonF
+from PyQt6.QtGui import QColor, QCursor, QFontMetricsF, QImage, QPainter, QPainterPath, QPen, QPolygonF
 from PyQt6.QtWidgets import QApplication, QWidget
 
 from parking.app.annotator.io import occupancy_of
@@ -17,6 +17,9 @@ OCC_COLORS = {
 OCCLUSION_COLOR = QColor("#a78bfa")
 # 화면 픽셀. 확대와 상관없이 같은 거리 안에서 기존 꼭짓점에 붙인다.
 SNAP_RADIUS_PX = 16
+# 칸 이름 글자. 칸 색과 겹치지 않게 노랑 + 검은 테두리.
+NAME_COLOR = QColor("#ffe14d")
+NAME_OUTLINE = QColor("#05080c")
 
 
 class Canvas(QWidget):
@@ -33,6 +36,8 @@ class Canvas(QWidget):
         self.polygons: list[dict] = []
         self.selected_id: str | None = None
         self.selected_ids: set[str] = set()
+        # (폴리곤 id, 꼭짓점 번호). R 키로 지울 꼭짓점.
+        self.selected_vertex: tuple[str, int] | None = None
         self.draft: list[QPointF] = []
         self.mode = "draw"
         self.draw_label = "parking_space"
@@ -47,6 +52,8 @@ class Canvas(QWidget):
         self._drag_vertex_index: int | None = None
         self._drag_snapshot: list[dict] | None = None
         self._drag_last_norm = QPointF()
+        self._drag_start_norm = QPointF()
+        self._drag_origin: dict[str, list[QPointF]] = {}
         self._dirty = False
         self._wheel_scale_accum = 0
         self._undo_stack: list[list[dict]] = []
@@ -54,6 +61,12 @@ class Canvas(QWidget):
         self._snap_norm: QPointF | None = None
         self._hover_norm: QPointF | None = None
         self._warping = False
+        # 폴리곤 id → 칸 이름. 주면 칸 안에 이름을 쓴다(관제 칸 편집).
+        self.names: dict[str, str] | None = None
+        # 선택 모드에서 빈 곳을 끌면 화면을 옮긴다(관제 칸 편집).
+        self.pan_on_empty = False
+        # 주면 모든 칸을 이 색으로 그린다(관제 칸 편집은 영상과 같은 파랑).
+        self.shape_color: QColor | None = None
 
     @property
     def dirty(self) -> bool:
@@ -86,6 +99,7 @@ class Canvas(QWidget):
             )
         self.selected_id = self.polygons[0]["id"] if self.polygons else None
         self.selected_ids = {self.selected_id} if self.selected_id else set()
+        self.selected_vertex = None
         self.draft.clear()
         self._dirty = False
         self._undo_stack.clear()
@@ -167,6 +181,7 @@ class Canvas(QWidget):
         self.selected_ids = {pid for pid in self.selected_ids if pid in alive}
         if self.selected_id not in alive:
             self.selected_id = next(iter(self.selected_ids), None)
+        self.selected_vertex = None
 
     def _record_undo(self):
         self._undo_stack.append(self._snapshot())
@@ -245,8 +260,9 @@ class Canvas(QWidget):
             )
         self._record_undo()
         self.polygons = added
-        self.selected_id = added[-1]["id"] if added else None
-        self.selected_ids = {item["id"] for item in added}
+        # 자동색인 직후에는 아무것도 선택하지 않는다.
+        self.selected_id = None
+        self.selected_ids = set()
         self.draft.clear()
         self.mark_dirty()
         self.selection_changed.emit()
@@ -345,6 +361,40 @@ class Canvas(QWidget):
         self.selection_changed.emit()
         self.update()
 
+    def primary_number(self) -> int | None:
+        """기준 선택 폴리곤의 목록 번호(1부터)."""
+        for index, p in enumerate(self.polygons):
+            if p["id"] == self.selected_id:
+                return index + 1
+        return None
+
+    def selected_vertex_index(self) -> int | None:
+        """선택된 폴리곤에서 클릭으로 고른 꼭짓점 번호(0부터). 없거나 다른 폴리곤 것이면 None."""
+        p = self.selected()
+        if p is None or self.selected_vertex is None:
+            return None
+        owner, index = self.selected_vertex
+        if owner != p["id"] or not 0 <= index < len(p["points"]):
+            return None
+        return index
+
+    def delete_selected_vertex(self) -> str:
+        """선택된 꼭짓점 1개를 지운다. 결과: deleted / none / too_few."""
+        index = self.selected_vertex_index()
+        if index is None:
+            return "none"
+        p = self.selected()
+        if len(p["points"]) <= 3:
+            return "too_few"
+        self._record_undo()
+        del p["points"][index]
+        # 다음 번호 꼭짓점을 이어서 선택한다. 마지막 점을 지웠으면 첫 점으로 돌아간다.
+        self.selected_vertex = (p["id"], index % len(p["points"]))
+        self.mark_dirty()
+        self.selection_changed.emit()
+        self.update()
+        return "deleted"
+
     def set_occupancy(self, tag: str):
         targets = self._chosen()
         if not targets:
@@ -430,13 +480,15 @@ class Canvas(QWidget):
     def _control_held(self) -> bool:
         return bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ControlModifier)
 
-    def _snap_norm_at(self, pos: QPointF) -> QPointF | None:
-        """이미 그린 폴리곤 꼭짓점 중 화면 반경 안의 가장 가까운 점."""
+    def _snap_norm_at(self, pos: QPointF, exclude_ids: set[str] | None = None) -> QPointF | None:
+        """이미 그린 폴리곤 꼭짓점 중 화면 반경 안의 가장 가까운 점. exclude_ids 폴리곤은 건너뛴다."""
         if not self.image:
             return None
         best: QPointF | None = None
         best_d = SNAP_RADIUS_PX ** 2
         for poly in self.polygons:
+            if exclude_ids and poly["id"] in exclude_ids:
+                continue
             for point in poly["points"]:
                 screen = self.to_screen(point)
                 dist = (screen.x() - pos.x()) ** 2 + (screen.y() - pos.y()) ** 2
@@ -506,6 +558,8 @@ class Canvas(QWidget):
             is_occlusion = p.get("label") == "occlusion" or "occlusion" in p.get("tags", [])
             occ = "occlusion" if is_occlusion else occupancy_of(p["tags"])
             color = OCCLUSION_COLOR if is_occlusion else OCC_COLORS.get(occ, OCC_COLORS["unknown"])
+            if self.shape_color is not None:
+                color = self.shape_color
             selected = p["id"] in self.selected_ids or p["id"] == self.selected_id
             fill = QColor(color)
             fill.setAlpha(90 if selected else 55)
@@ -524,6 +578,9 @@ class Canvas(QWidget):
                 sum(pt.x() for pt in screen_pts) / len(screen_pts),
                 sum(pt.y() for pt in screen_pts) / len(screen_pts),
             )
+            if self.names is not None:
+                self._paint_name(painter, c, self.names.get(p["id"], ""))
+                continue
             painter.setPen(QColor("#e7eef7"))
             source = (p.get("source_name") or "").strip()
             if is_occlusion:
@@ -533,6 +590,8 @@ class Canvas(QWidget):
             else:
                 text = occ[:8]
             painter.drawText(c, text)
+
+        self._paint_selected_vertex(painter)
 
         if self.draft:
             painter.setPen(QPen(QColor("#f4a261"), 2, Qt.PenStyle.DashLine))
@@ -551,6 +610,42 @@ class Canvas(QWidget):
             painter.setPen(QPen(QColor("#f4a261"), 2))
             painter.drawEllipse(center, 7, 7)
 
+    def _paint_name(self, painter: QPainter, center: QPointF, text: str):
+        """칸 가운데에 이름을 노랑 글자 + 검은 테두리로 쓴다."""
+        if not text:
+            return
+        font = painter.font()
+        metrics = QFontMetricsF(font)
+        width = metrics.horizontalAdvance(text)
+        base = QPointF(center.x() - width / 2, center.y() + (metrics.ascent() - metrics.descent()) / 2)
+        path = QPainterPath()
+        path.addText(base, font, text)
+        painter.save()
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.strokePath(path, QPen(NAME_OUTLINE, 3.2))
+        painter.fillPath(path, NAME_COLOR)
+        painter.restore()
+
+    def zoom_by(self, factor: float, anchor: QPointF | None = None):
+        """anchor(화면 좌표)를 고정한 채 확대·축소한다. 없으면 가운데 기준."""
+        if not self.image:
+            return
+        pos = anchor if anchor is not None else QPointF(self.width() / 2, self.height() / 2)
+        before = self.to_norm(pos)
+        self.scale = max(0.05, min(12.0, self.scale * factor))
+        self.offset += pos - self.to_screen(before)
+        self.update()
+
+    def _paint_selected_vertex(self, painter: QPainter):
+        """R로 지워질 꼭짓점 1개를 크게 강조한다."""
+        index = self.selected_vertex_index()
+        if index is None:
+            return
+        center = self.to_screen(self.selected()["points"][index])
+        painter.setBrush(QColor("#ffd60a"))
+        painter.setPen(QPen(QColor("#111111"), 2))
+        painter.drawEllipse(center, 8, 8)
+
     def wheelEvent(self, event):
         if not self.image:
             return
@@ -558,19 +653,38 @@ class Canvas(QWidget):
             self._scale_by_wheel(event.angleDelta().y())
             event.accept()
             return
-        pos = event.position()
-        before = self.to_norm(pos)
-        factor = 1.12 if event.angleDelta().y() > 0 else 0.89
-        self.scale = max(0.05, min(12.0, self.scale * factor))
-        after = self.to_screen(before)
-        self.offset += pos - after
-        self.update()
+        self.zoom_by(1.12 if event.angleDelta().y() > 0 else 0.89, event.position())
 
     def _start_move(self, n: QPointF):
         self._dragging = True
         self._drag_vertex_index = None
         self._drag_snapshot = self._snapshot()
         self._drag_last_norm = n
+        self._drag_start_norm = QPointF(n)
+        # 이동은 시작 위치 기준으로 계산해 Ctrl 붙이기 보정이 누적되지 않게 한다.
+        self._drag_origin = {p["id"]: [QPointF(pt) for pt in p["points"]] for p in self.polygons}
+
+    def _move_snap_offset(self, moved: dict[str, list[QPointF]]) -> tuple[QPointF, QPointF] | None:
+        """움직이는 꼭짓점 중 다른 폴리곤 꼭짓점과 가장 가까운 쌍을 찾아 (보정량, 붙을 점)을 돌려준다."""
+        static = [
+            (pt, self.to_screen(pt))
+            for poly in self.polygons
+            if poly["id"] not in moved
+            for pt in poly["points"]
+        ]
+        if not static:
+            return None
+        best = None
+        best_d = SNAP_RADIUS_PX ** 2
+        for points in moved.values():
+            for pt in points:
+                s = self.to_screen(pt)
+                for target, ts in static:
+                    d = (ts.x() - s.x()) ** 2 + (ts.y() - s.y()) ** 2
+                    if d <= best_d:
+                        best_d = d
+                        best = (QPointF(target.x() - pt.x(), target.y() - pt.y()), QPointF(target))
+        return best
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Space and self.mode == "draw":
@@ -614,6 +728,9 @@ class Canvas(QWidget):
         if snap is not None:
             n = snap
         elif not (0 <= n.x() <= 1 and 0 <= n.y() <= 1):
+            if self.pan_on_empty and self.mode == "select" and event.button() == Qt.MouseButton.LeftButton:
+                self._panning = True
+                self._pan_last = pos
             return
 
         if self.mode == "toggle" and event.button() == Qt.MouseButton.LeftButton:
@@ -629,11 +746,16 @@ class Canvas(QWidget):
         if selecting:
             shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
             hit = self._hit(n)
+            # 이미 선택된 칸을 누를 때만 이동을 시작한다. 처음 누르면 선택만 한다.
+            was_selected = bool(hit) and (
+                hit["id"] in self.selected_ids or hit["id"] == self.selected_id
+            )
             if shift and hit:
                 self.selected_ids.add(hit["id"])
                 self.selected_id = hit["id"]
                 self.apply_assign()
-                self._start_move(n)
+                if was_selected:
+                    self._start_move(n)
                 self.selection_changed.emit()
                 self.update()
                 return
@@ -641,6 +763,7 @@ class Canvas(QWidget):
             if vertex_hit and len(self.selected_ids) <= 1:
                 self.selected_id = vertex_hit[0]["id"]
                 self.selected_ids = {self.selected_id}
+                self.selected_vertex = (self.selected_id, vertex_hit[1])
                 self._dragging = True
                 self._drag_vertex_index = vertex_hit[1]
                 self._drag_snapshot = self._snapshot()
@@ -648,16 +771,21 @@ class Canvas(QWidget):
                 self.selection_changed.emit()
                 self.update()
                 return
+            self.selected_vertex = None
             if hit and hit["id"] in self.selected_ids and len(self.selected_ids) > 1:
                 self.selected_id = hit["id"]
                 self._start_move(n)
             elif hit:
                 self.selected_id = hit["id"]
                 self.selected_ids = {hit["id"]}
-                self._start_move(n)
+                if was_selected:
+                    self._start_move(n)
             else:
                 self.selected_id = None
                 self.selected_ids = set()
+                if self.pan_on_empty and event.button() == Qt.MouseButton.LeftButton:
+                    self._panning = True
+                    self._pan_last = pos
             self.selection_changed.emit()
             self.update()
             return
@@ -691,11 +819,13 @@ class Canvas(QWidget):
             return
         if self._dragging and self.selected_id:
             n = self.to_norm(pos)
-            dx = n.x() - self._drag_last_norm.x()
-            dy = n.y() - self._drag_last_norm.y()
+            ctrl = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
             p = self.selected()
             if p and self._drag_vertex_index is not None:
-                p["points"][self._drag_vertex_index] = self.clamp01(n)
+                # Ctrl: 다른 폴리곤의 가까운 꼭짓점에 붙인다.
+                snap = self._snap_norm_at(pos, exclude_ids={p["id"]}) if ctrl else None
+                self._snap_norm = snap
+                p["points"][self._drag_vertex_index] = QPointF(snap) if snap is not None else self.clamp01(n)
                 self._drag_last_norm = n
                 self.mark_dirty()
                 self.update()
@@ -703,16 +833,31 @@ class Canvas(QWidget):
             targets = [poly for poly in self.polygons if poly["id"] in self.selected_ids]
             if not targets and p:
                 targets = [p]
+            targets = [poly for poly in targets if poly["id"] in self._drag_origin]
             if targets:
+                tx = n.x() - self._drag_start_norm.x()
+                ty = n.y() - self._drag_start_norm.y()
+                moved = {
+                    poly["id"]: [QPointF(pt.x() + tx, pt.y() + ty) for pt in self._drag_origin[poly["id"]]]
+                    for poly in targets
+                }
+                self._snap_norm = None
+                if ctrl:
+                    found = self._move_snap_offset(moved)
+                    if found is not None:
+                        shift, self._snap_norm = found
+                        for pid, pts in moved.items():
+                            moved[pid] = [QPointF(pt.x() + shift.x(), pt.y() + shift.y()) for pt in pts]
                 for poly in targets:
-                    poly["points"] = [
-                        self.clamp01(QPointF(pt.x() + dx, pt.y() + dy)) for pt in poly["points"]
-                    ]
+                    poly["points"] = [self.clamp01(pt) for pt in moved[poly["id"]]]
                 self._drag_last_norm = n
                 self.mark_dirty()
                 self.update()
 
     def mouseReleaseEvent(self, _event):
+        if self._dragging:
+            self._snap_norm = None
+            self.update()
         self._panning = False
         self._finish_drag_history()
         self._dragging = False
