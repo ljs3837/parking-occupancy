@@ -1,4 +1,4 @@
-"""Project the calibrated central-lot recording onto a shared ground plane."""
+"""Project calibrated camera views onto a shared ground plane."""
 
 import itertools
 import json
@@ -77,7 +77,7 @@ def _view(frame, spaces, camera, fov, ground_z=None):
     return polygons, contains
 
 
-def match_calibrated(config_path, frames, layouts, cameras=(1, 2, 3, 4)):
+def match_calibrated(config_path, frames, layouts, cameras=(1, 2, 3, 4), *, seeds=None):
     config = json.loads(config_path.read_text(encoding="utf-8"))
     views = [_view(frame, layout, camera, config["horizontal_fov"], config.get("ground_z"))
              for frame, layout, camera in zip(frames, layouts, (config["cameras"][c - 1] for c in cameras), strict=True)]
@@ -87,17 +87,21 @@ def match_calibrated(config_path, frames, layouts, cameras=(1, 2, 3, 4)):
         second, in_second = views[b]
         scores = np.zeros((len(first), len(second)))
         for i, p in enumerate(first):
-            if p is None or not (in_first(p) and in_second(p)):
+            if (seeds is not None and i == seeds[a]) or p is None or not (in_first(p) and in_second(p)):
                 continue
             hull = cv2.convexHull(p[:, :2].astype(np.float32))
             area = cv2.contourArea(hull)
             for j, q in enumerate(second):
-                if q is None or not (in_first(q) and in_second(q)):
+                if (seeds is not None and j == seeds[b]) or q is None or not (in_first(q) and in_second(q)):
                     continue
                 other = cv2.convexHull(q[:, :2].astype(np.float32))
                 intersection, _ = cv2.intersectConvexConvex(hull, other)
                 scores[i, j] = intersection / max(area + cv2.contourArea(other) - intersection, 1e-6)
         candidates.extend((score, (a, i), (b, j)) for score, i, j in _assign_polygons(scores))
+        if seeds is not None:
+            # The chosen reference can be clipped or have a noisy mask. Keep it
+            # shared without discarding the calibrated projection of other bays.
+            candidates.append((2.0, (a, seeds[a]), (b, seeds[b])))
     return group_candidates(layouts, candidates)
 
 

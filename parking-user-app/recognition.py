@@ -249,12 +249,10 @@ class ParkingAnalyzer:
         indices = [next(i for i, space in enumerate(layout) if space["space_id"] == selected[c])
                    for c, layout in zip(cameras, layouts)]
         if calibration_config:
-            calibrated, _ = match_calibrated(PROJECT / "configs" / calibration_config,
-                                             [frames[c] for c in cameras], layouts, cameras)
-            anchor_ids = {matches[index]["space_id"] for matches, index in zip(calibrated, indices)}
-            if len(anchor_ids) == 1:
-                updates, links = self._apply_matched_ids(cameras, calibrated, apply=False)
-                return updates, links, len(cameras) * (len(cameras) - 1) // 2
+            mapped, _ = match_calibrated(PROJECT / "configs" / calibration_config,
+                                         [frames[c] for c in cameras], layouts, cameras, seeds=indices)
+            updates, links = self._apply_matched_ids(cameras, mapped, apply=False)
+            return updates, links, len(cameras) * (len(cameras) - 1) // 2
         mapped, aligned = match_seeded(layouts, indices)
         updates, links = self._apply_matched_ids(cameras, mapped, apply=False)
         return updates, links, aligned

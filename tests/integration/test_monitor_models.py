@@ -53,8 +53,8 @@ class MonitorModelTests(unittest.TestCase):
         return window
 
     def write_video(self, name):
-        self.observe.mkdir(exist_ok=True)
         path = self.observe / name
+        path.parent.mkdir(parents=True, exist_ok=True)
         writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 15, (80, 60))
         try:
             self.assertTrue(writer.isOpened())
@@ -261,6 +261,53 @@ class MonitorModelTests(unittest.TestCase):
         editor.canvas.close_draft()
         names = [space["space_id"] for space in editor.result_spaces()]
         self.assertEqual(sorted(names), ["1-1", "1-2", "1-3"])
+
+    def test_clicking_folder_fills_screens_with_its_videos(self):
+        self.write_video("1.mp4")
+        folder = [self.write_video(f"lot/{name}.mp4") for name in ("a", "b", "c")]
+        page = self.open_shell().monitor
+        self.assertEqual(page.count.value(), 4)
+        header = next(
+            page.video_list.item(i) for i in range(page.video_list.count())
+            if page.video_list.item(i).text().startswith("▸ lot")
+        )
+        page.assign_selected_video(header)
+        self.assertEqual(page.count.value(), 3)
+        self.assertEqual([tile.path for tile in page.tiles], [str(path) for path in folder])
+        self.assertEqual(page.selected_index, 0)
+
+    def test_confirmed_space_names_use_file_name_not_folder(self):
+        video = self.write_video("carla/20261202-213602-939944/중앙주차장1.mp4")
+        slots = [
+            dict(points=[[10, 10], [30, 10], [30, 25], [10, 25]], label="parking_space", conf=.9, xyxy=(10, 10, 30, 25)),
+            dict(points=[[40, 30], [60, 30], [60, 50], [40, 50]], label="parking_space", conf=.9, xyxy=(40, 30, 60, 50)),
+        ]
+        self.enterContext(patch.object(self.detector, "predict_spaces", return_value=slots))
+        self.enterContext(patch.object(self.detector, "unload_space_model"))
+        self.detector.use("occupancy", str(self.preferred), "1.pt")
+        _sid, _path, count = monitor.capture_layout_from_video(str(video))
+        self.assertEqual(count, 2)
+        _sid, spaces = layouts.load_layout_for_video(str(video), confirmed_only=True)
+        self.assertEqual([space["space_id"] for space in spaces], ["중앙주차장1-1", "중앙주차장1-2"])
+
+    def test_delete_all_spaces_asks_first(self):
+        video = self.write_video("1.mp4")
+        layouts.save_layout(layouts.stream_id_from_video(video), [
+            {"space_id": "1-1", "points": [[.1, .1], [.3, .1], [.3, .3], [.1, .3]]},
+            {"space_id": "1-2", "points": [[.5, .5], [.7, .5], [.7, .7], [.5, .7]]},
+        ])
+        page = self.open_shell().monitor
+        self.assertTrue(page.delete_all_btn.isEnabled())
+        with patch.object(monitor.QMessageBox, "question", return_value=monitor.QMessageBox.StandardButton.Cancel) as ask:
+            page.delete_all_btn.click()
+        ask.assert_called_once()
+        self.assertTrue(layouts.is_layout_confirmed(video))
+        with patch.object(monitor.QMessageBox, "question", return_value=monitor.QMessageBox.StandardButton.Yes):
+            page.delete_all_btn.click()
+        self.assertFalse(layouts.is_layout_confirmed(video))
+        self.assertEqual(page.space_list.count(), 0)
+        self.assertFalse(page.delete_all_btn.isEnabled())
+        self.assertEqual(page.tiles[0].badge.text(), "미확정")
 
     def test_space_id_is_written_inside_slot_in_its_own_color(self):
         frame = np.zeros((80, 120, 3), np.uint8)
