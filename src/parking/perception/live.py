@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import threading
 import json
+import os
+from functools import lru_cache
 from pathlib import Path
 
 import cv2
@@ -307,6 +309,97 @@ class LiveDetector:
         return boxes
 
 
+# cv2.putText는 ASCII만 그린다(한글은 ?). 한글이 섞이면 시스템 한글 글꼴로 그린다.
+KOREAN_FONTS = (
+    "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+    "/System/Library/Fonts/Supplemental/AppleGothic.ttf",
+    str(Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "malgun.ttf"),
+    "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+)
+
+
+@lru_cache(maxsize=8)
+def _unicode_font(pixels: int):
+    from PIL import ImageFont
+
+    for path in KOREAN_FONTS:
+        if Path(path).is_file():
+            try:
+                return ImageFont.truetype(path, pixels)
+            except OSError:
+                continue
+    return None
+
+
+def _font_pixels(scale: float) -> int:
+    # FONT_HERSHEY_SIMPLEX 대문자 높이(약 22px × scale)와 비슷한 크기.
+    return max(10, round(scale * 30))
+
+
+@lru_cache(maxsize=1024)
+def _text_sprite(text: str, scale: float, color: tuple, outline: tuple | None):
+    """글자 그림(BGR)과 투명도. 같은 이름은 매 프레임 다시 그리지 않는다."""
+    from PIL import Image, ImageDraw
+
+    font = _unicode_font(_font_pixels(scale))
+    if font is None:
+        return None
+    stroke = 2 if outline is not None else 0
+    left, top, right, bottom = ImageDraw.Draw(Image.new("L", (1, 1))).textbbox(
+        (0, 0), text, font=font, stroke_width=stroke
+    )
+    image = Image.new("RGBA", (max(1, right - left), max(1, bottom - top)), (0, 0, 0, 0))
+    ImageDraw.Draw(image).text(
+        (-left, -top), text, font=font, fill=tuple(color[::-1]) + (255,),
+        stroke_width=stroke, stroke_fill=tuple((outline or color)[::-1]) + (255,),
+    )
+    rgba = np.asarray(image)
+    return rgba[..., 2::-1].astype(np.float32), rgba[..., 3:].astype(np.float32) / 255.0
+
+
+def text_size(text: str, scale: float, thickness: int = 1) -> tuple[int, int]:
+    """put_text로 그릴 글자의 (너비, 높이)."""
+    if not text.isascii():
+        sprite = _text_sprite(text, scale, (255, 255, 255), None)
+        if sprite is not None:
+            height, width = sprite[1].shape[:2]
+            return width, height
+    (width, height), _base = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thickness)
+    return width, height
+
+
+def put_text(
+    canvas: np.ndarray,
+    text: str,
+    origin: tuple[int, int],
+    scale: float,
+    color: tuple,
+    thickness: int = 1,
+    outline: tuple | None = None,
+) -> None:
+    """cv2.putText처럼 왼쪽 아래(origin) 기준으로 쓴다. 한글도 그린다. outline이면 테두리를 두른다."""
+    sprite = None if text.isascii() else _text_sprite(text, scale, tuple(color), tuple(outline) if outline else None)
+    if sprite is None:
+        if outline is not None:
+            cv2.putText(canvas, text, origin, cv2.FONT_HERSHEY_SIMPLEX, scale, outline, thickness + 2, cv2.LINE_AA)
+        cv2.putText(canvas, text, origin, cv2.FONT_HERSHEY_SIMPLEX, scale, color, thickness, cv2.LINE_AA)
+        return
+    pixels, alpha = sprite
+    height, width = alpha.shape[:2]
+    x0, y0 = int(origin[0]), int(origin[1]) - height
+    cx0, cy0 = max(0, x0), max(0, y0)
+    cx1, cy1 = min(canvas.shape[1], x0 + width), min(canvas.shape[0], y0 + height)
+    if cx0 >= cx1 or cy0 >= cy1:
+        return
+    sx, sy = cx0 - x0, cy0 - y0
+    a = alpha[sy:sy + cy1 - cy0, sx:sx + cx1 - cx0]
+    region = canvas[cy0:cy1, cx0:cx1].astype(np.float32)
+    blended = pixels[sy:sy + cy1 - cy0, sx:sx + cx1 - cx0] * a + region * (1 - a)
+    canvas[cy0:cy1, cx0:cx1] = blended.astype(canvas.dtype)
+
+
 def draw_detections(frame_bgr: np.ndarray, boxes: list[dict]) -> np.ndarray:
     canvas = frame_bgr.copy()
     for box in boxes:
@@ -322,7 +415,7 @@ def draw_detections(frame_bgr: np.ndarray, boxes: list[dict]) -> np.ndarray:
             x1, y1, x2, y2 = box["xyxy"]
             cv2.rectangle(canvas, (x1, y1), (x2, y2), color, 2)
         text = f"{_display_label(label)} {box['conf']:.2f}"
-        cv2.putText(canvas, text, (x1, max(16, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1, cv2.LINE_AA)
+        put_text(canvas, text, (x1, max(16, y1 - 6)), 0.5, color)
     return canvas
 
 
@@ -330,12 +423,11 @@ def _draw_space_id(canvas: np.ndarray, polygon: np.ndarray, text: str) -> None:
     """칸 이름을 칸 가운데에 노랑 글자 + 검은 테두리로 쓴다."""
     if not text:
         return
-    font, scale = cv2.FONT_HERSHEY_SIMPLEX, 0.45
-    (text_w, text_h), _base = cv2.getTextSize(text, font, scale, 1)
+    scale = 0.45
+    text_w, text_h = text_size(text, scale)
     cx, cy = polygon.mean(axis=0)
     origin = (int(cx - text_w / 2), int(cy + text_h / 2))
-    cv2.putText(canvas, text, origin, font, scale, SPACE_ID_OUTLINE, 3, cv2.LINE_AA)
-    cv2.putText(canvas, text, origin, font, scale, SPACE_ID_COLOR, 1, cv2.LINE_AA)
+    put_text(canvas, text, origin, scale, SPACE_ID_COLOR, outline=SPACE_ID_OUTLINE)
 
 
 def draw_occupancy(

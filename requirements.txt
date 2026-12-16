@@ -18,3 +18,5 @@ kagglehub
 torch
 torchvision
 pytest
+# 중복 칸 자동 찾기(특징점 매칭). 없으면 카메라 위치·이름 맞춘 칸 방식만 쓴다.
+lightglue @ git+https://github.com/cvg/LightGlue.git@5a650c444718caffc2669dc0094cde908f42dd73

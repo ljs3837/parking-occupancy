@@ -320,6 +320,121 @@ class MonitorModelTests(unittest.TestCase):
         self.assertGreater(int(hits.sum()), 5)
         self.assertEqual(int(((abs(view[:16].astype(int) - (b, g, r)) < 30).all(axis=2)).sum()), 0)
 
+    def test_korean_space_id_is_drawn_not_question_marks(self):
+        frame = np.zeros((80, 160, 3), np.uint8)
+        space = {"state": "empty", "points": [[.1, .1], [.9, .1], [.9, .9], [.1, .9]]}
+        korean = live.draw_occupancy(frame, [{**space, "space_id": "주차"}])
+        marks = live.draw_occupancy(frame, [{**space, "space_id": "??"}])
+        self.assertFalse(np.array_equal(korean, marks))
+        b, g, r = live.SPACE_ID_COLOR
+        hits = (np.abs(korean.astype(int) - (b, g, r)) < 30).all(axis=2)
+        self.assertGreater(int(hits.sum()), 5)
+
+    def test_zoomed_tile_wheel_zooms_drags_and_resets(self):
+        from PyQt6.QtCore import QPoint, QPointF
+        from PyQt6.QtGui import QImage, QMouseEvent, QWheelEvent
+
+        self.write_video("1.mp4")
+        page = self.open_shell().monitor
+        tile = page.tiles[0]
+        image = QImage(400, 200, QImage.Format.Format_RGB888)
+        image.fill(0)
+        tile._show_frame(0, image, "00:00|")
+        screen = tile.screen
+
+        def wheel(up=True):
+            pos = QPointF(screen.width() / 2, screen.height() / 2)
+            event = QWheelEvent(pos, screen.mapToGlobal(pos), QPoint(), QPoint(0, 120 if up else -120),
+                                Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                                Qt.ScrollPhase.NoScrollPhase, False)
+            QApplication.sendEvent(screen, event)
+
+        wheel()
+        self.assertEqual(screen.zoom, 1.0)  # 크게 보기 전에는 확대하지 않는다
+        page.toggle_zoom(0)
+        wheel()
+        wheel()
+        self.assertGreater(screen.zoom, 1.5)
+        self.assertLess(screen._crop_rect().width(), 400)
+
+        before = QPointF(screen.center)
+        start = QPointF(screen.width() / 2, screen.height() / 2)
+        for kind, pos, buttons in (
+            (QMouseEvent.Type.MouseButtonPress, start, Qt.MouseButton.LeftButton),
+            (QMouseEvent.Type.MouseMove, start + QPointF(-60, 0), Qt.MouseButton.LeftButton),
+            (QMouseEvent.Type.MouseButtonRelease, start + QPointF(-60, 0), Qt.MouseButton.NoButton),
+        ):
+            QApplication.sendEvent(screen, QMouseEvent(kind, pos, screen.mapToGlobal(pos), Qt.MouseButton.LeftButton,
+                                                       buttons, Qt.KeyboardModifier.NoModifier))
+        self.assertGreater(screen.center.x(), before.x())
+
+        page.toggle_zoom(0)
+        self.assertEqual(screen.zoom, 1.0)
+
+    def test_selected_space_blinks_on_every_camera_with_same_name(self):
+        from PyQt6.QtGui import QImage
+
+        first, second = self.write_video("1.mp4"), self.write_video("2.mp4")
+        box = [[.2, .2], [.6, .2], [.6, .7], [.2, .7]]
+        other = [[.65, .2], [.9, .2], [.9, .7], [.65, .7]]
+        layouts.save_layout(layouts.stream_id_from_video(first),
+                            [{"space_id": "1-1", "points": other}, {"space_id": "A-7", "points": box}])
+        layouts.save_layout(layouts.stream_id_from_video(second),
+                            [{"space_id": "A-7", "points": box}, {"space_id": "2-2", "points": other}])
+        page = self.open_shell().monitor
+        screens = [page.tiles[0].screen, page.tiles[1].screen]
+        self.assertEqual([s.highlight for s in screens], [[], []])  # 자동으로 고른 첫 칸은 깜빡이지 않는다
+
+        page.space_list.setCurrentRow(1)  # CAM01의 A-7
+        self.assertEqual([len(s.highlight) for s in screens], [1, 1])
+        self.assertTrue(screens[1]._pulse.isActive())
+
+        image = QImage(200, 100, QImage.Format.Format_RGB888)
+        image.fill(0)
+        page.tiles[1]._show_frame(1, image, "00:00|")
+        shot = screens[1].grab().toImage()
+        magenta = sum(
+            1 for x in range(0, shot.width(), 4) for y in range(0, shot.height(), 4)
+            if (c := shot.pixelColor(x, y)).red() > 120 and c.blue() > 120 and c.green() < 120
+        )
+        self.assertGreater(magenta, 10)
+
+        page.select_tile(1)  # 다른 화면을 골라도 같은 칸을 계속 고른다
+        self.assertEqual(page.space_list.currentItem().text(), "A-7")
+        self.assertEqual([len(s.highlight) for s in screens], [1, 1])
+
+        page._highlight_space(None)
+        self.assertEqual([s.highlight for s in screens], [[], []])
+        self.assertFalse(screens[1]._pulse.isActive())
+
+    def test_find_duplicates_button_renames_neighbors_after_asking(self):
+        # 바닥의 칸 한 줄을 CAM1은 정면, CAM2는 비스듬히 본다. 사람이 1-1 하나만 맞춰 둔 상태.
+        world = [[[0.05 + 0.15 * k, 0.3], [0.17 + 0.15 * k, 0.3], [0.17 + 0.15 * k, 0.7], [0.05 + 0.15 * k, 0.7]]
+                 for k in range(5)]
+        tilt = cv2.getPerspectiveTransform(
+            np.float32([[0, 0], [1, 0], [1, 1], [0, 1]]),
+            np.float32([[0.1, 0.2], [0.9, 0.1], [0.95, 0.9], [0.05, 0.8]]),
+        )
+        tilted = [cv2.perspectiveTransform(np.float32(p).reshape(-1, 1, 2), tilt).reshape(-1, 2).tolist() for p in world]
+        first, second = self.write_video("1.mp4"), self.write_video("2.mp4")
+        layouts.save_layout(layouts.stream_id_from_video(first),
+                            [{"space_id": f"1-{k + 1}", "points": p} for k, p in enumerate(world)])
+        names = ["1-1", "2-2", "2-3", "2-4", "2-5"]
+        layouts.save_layout(layouts.stream_id_from_video(second),
+                            [{"space_id": n, "points": p} for n, p in zip(names, tilted)])
+        page = self.open_shell().monitor
+        self.assertTrue(page.dup_btn.isEnabled())
+
+        with patch.object(monitor.QMessageBox, "question", return_value=monitor.QMessageBox.StandardButton.Yes) as ask:
+            page.dup_btn.click()
+            self.wait_until(lambda: page._dup_worker is None and ask.called)
+
+        self.assertIn("2-2 → 1-2", ask.call_args.args[2])
+        _sid, spaces = layouts.load_layout_for_video(second, confirmed_only=True)
+        self.assertEqual([s["space_id"] for s in spaces], ["1-1", "1-2", "1-3", "1-4", "1-5"])
+        self.assertTrue(page.dup_btn.isEnabled())
+        self.assertEqual(page.dup_btn.text(), "중복 칸 찾기")
+
 
 if __name__ == "__main__":
     unittest.main()

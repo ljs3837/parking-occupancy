@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import math
 import time
 from datetime import datetime
 from pathlib import Path
 
 import cv2
 import numpy as np
-from PyQt6.QtCore import QSignalBlocker, Qt, QThread, pyqtSignal
-from PyQt6.QtGui import QColor, QImage, QPixmap
+from PyQt6.QtCore import QPointF, QRect, QRectF, QSignalBlocker, Qt, QThread, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QPixmap, QPolygonF, QShortcut
 from PyQt6.QtWidgets import (
     QCheckBox,
     QFrame,
@@ -32,6 +33,7 @@ from PyQt6.QtWidgets import (
 
 from parking.app.paths import OBSERVE_DIR, VIDEO_EXTS
 from parking.app.pages.layout_editor import LayoutEditPanel
+from parking.fusion.mapping import MatchResult, camera_calibration, find_duplicate_spaces
 from parking.fusion.resolver import SpaceFusion, merge_space_states
 from parking.perception.layouts import (
     assign_class_names,
@@ -156,6 +158,32 @@ def capture_layout_from_video(video_path: str) -> tuple[str, Path, int]:
         rel = Path(video_path).name
     path = save_layout(stream_id, spaces, source_video=rel, confirmed=True)
     return stream_id, path, len(spaces)
+
+
+class DuplicateWorker(QThread):
+    """중복 칸 찾기. 특징점 모델을 처음 올리면 몇 초 걸리므로 화면 밖에서 돌린다."""
+
+    found = pyqtSignal(object)
+    failed = pyqtSignal(str)
+
+    def __init__(self, images: list[np.ndarray], layouts: list[list[dict]], calibrations: list[dict | None]):
+        super().__init__()
+        self.images = images
+        self.layouts = layouts
+        self.calibrations = calibrations
+
+    def run(self):
+        try:
+            result = find_duplicate_spaces(
+                self.images,
+                self.layouts,
+                calibrations=self.calibrations,
+                detect_vehicles=lambda views: DETECTOR.predict_views(views, "coco"),
+            )
+        except Exception as exc:
+            self.failed.emit(str(exc))
+            return
+        self.found.emit(result)
 
 
 class VideoWorker(QThread):
@@ -389,6 +417,175 @@ def _divider() -> QFrame:
     return line
 
 
+class ZoomScreen(QLabel):
+    """영상 화면. 크게 보기일 때 휠로 확대(커서 위치 기준), 끌어서 이동한다.
+
+    선택한 칸(highlight)은 영상 위에 따로 그려 깜빡인다. 멈춘 화면·확대 화면에서도 바로 보인다.
+    """
+
+    pressed = pyqtSignal()
+    MAX_ZOOM = 8.0
+    # 칸 색(초록·빨강·파랑)·이름(노랑)과 겹치지 않는 자홍 + 흰 테두리.
+    HIGHLIGHT = QColor(255, 64, 255)
+    PULSE_HZ = 1.4
+
+    def __init__(self, text: str = ""):
+        super().__init__(text)
+        self.image: QImage | None = None
+        self.zoomable = False
+        self.zoom = 1.0
+        self.center = QPointF(0.5, 0.5)  # 보이는 영역 가운데(영상 기준 0~1)
+        self._drag: tuple[QPointF, QPointF] | None = None
+        self.highlight: list[list[list[float]]] = []  # 강조할 칸 폴리곤(영상 기준 0~1)
+        self._pulse = QTimer(self)
+        self._pulse.setInterval(50)
+        self._pulse.timeout.connect(self.update)
+
+    def set_highlight(self, polygons: list[list[list[float]]]) -> None:
+        self.highlight = [p for p in polygons if len(p) >= 3]
+        if self.highlight:
+            self._pulse.start()
+        else:
+            self._pulse.stop()
+        self.update()
+
+    def _display_transform(self) -> tuple[QRect, float, float, float]:
+        """(보이는 영역, 화면 왼쪽, 위, 배율). 영상 픽셀 → 화면 좌표 변환에 쓴다."""
+        crop = self._crop_rect()
+        area = self.contentsRect()
+        scale = min(area.width() / crop.width(), area.height() / crop.height())
+        left = area.x() + (area.width() - crop.width() * scale) / 2
+        top = area.y() + (area.height() - crop.height() * scale) / 2
+        return crop, left, top, scale
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.highlight or self.image is None or self.image.isNull():
+            return
+        crop, left, top, scale = self._display_transform()
+        width, height = self.image.width(), self.image.height()
+        # 같은 시계를 쓰므로 여러 화면의 같은 칸이 함께 깜빡인다.
+        pulse = 0.5 + 0.5 * math.sin(time.monotonic() * 2 * math.pi * self.PULSE_HZ)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setClipRect(QRectF(left, top, crop.width() * scale, crop.height() * scale))
+        fill = QColor(self.HIGHLIGHT)
+        fill.setAlpha(int(40 + 110 * pulse))
+        glow = QColor(self.HIGHLIGHT)
+        glow.setAlpha(int(120 + 135 * pulse))
+        for points in self.highlight:
+            polygon = QPolygonF([
+                QPointF(left + (x * width - crop.x()) * scale, top + (y * height - crop.y()) * scale)
+                for x, y in points
+            ])
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(fill)
+            painter.drawPolygon(polygon)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(glow, 7 + 3 * pulse))
+            painter.drawPolygon(polygon)
+            painter.setPen(QPen(QColor(255, 255, 255), 2))
+            painter.drawPolygon(polygon)
+        painter.end()
+
+    def set_zoomable(self, zoomable: bool) -> None:
+        self.zoomable = zoomable
+        if not zoomable:
+            self.reset_zoom()
+
+    def reset_zoom(self) -> None:
+        self.zoom = 1.0
+        self.center = QPointF(0.5, 0.5)
+        self._drag = None
+        self.unsetCursor()
+        self.show_image(self.image)
+
+    def show_image(self, image: QImage | None) -> None:
+        self.image = image
+        if image is None or image.isNull():
+            return
+        crop = self._crop_rect()
+        source = image if crop.size() == image.size() else image.copy(crop)
+        self.setPixmap(QPixmap.fromImage(source).scaled(
+            self.contentsRect().size(),
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        ))
+
+    def _crop_rect(self) -> QRect:
+        width, height = self.image.width(), self.image.height()
+        crop_w, crop_h = max(1, round(width / self.zoom)), max(1, round(height / self.zoom))
+        x = round(self.center.x() * width - crop_w / 2)
+        y = round(self.center.y() * height - crop_h / 2)
+        return QRect(min(max(0, x), width - crop_w), min(max(0, y), height - crop_h), crop_w, crop_h)
+
+    def _set_center(self, x: float, y: float) -> None:
+        half_w, half_h = 0.5 / self.zoom, 0.5 / self.zoom
+        self.center = QPointF(min(max(half_w, x), 1 - half_w), min(max(half_h, y), 1 - half_h))
+
+    def _image_point(self, pos: QPointF) -> tuple[float, float, float, float] | None:
+        """화면 위치 → (영상 x, 영상 y, 보이는 영역 안 비율 u, v). 영상 밖이면 None."""
+        if self.image is None or self.image.isNull():
+            return None
+        crop, left, top, scale = self._display_transform()
+        u = (pos.x() - left) / (crop.width() * scale)
+        v = (pos.y() - top) / (crop.height() * scale)
+        u, v = min(max(u, 0.0), 1.0), min(max(v, 0.0), 1.0)
+        x = (crop.x() + u * crop.width()) / self.image.width()
+        y = (crop.y() + v * crop.height()) / self.image.height()
+        return x, y, u, v
+
+    def wheelEvent(self, event):
+        point = self._image_point(event.position()) if self.zoomable else None
+        if point is None or not event.angleDelta().y():
+            event.ignore()
+            return
+        x, y, u, v = point
+        factor = 1.25 if event.angleDelta().y() > 0 else 0.8
+        self.zoom = min(self.MAX_ZOOM, max(1.0, self.zoom * factor))
+        # 커서 아래 지점이 그대로 커서 아래에 남게 가운데를 옮긴다.
+        self._set_center(x + (0.5 - u) / self.zoom, y + (0.5 - v) / self.zoom)
+        self.setCursor(Qt.CursorShape.OpenHandCursor if self.zoom > 1 else Qt.CursorShape.PointingHandCursor)
+        self.show_image(self.image)
+        event.accept()
+
+    def mousePressEvent(self, event):
+        if self.zoom <= 1 or event.button() != Qt.MouseButton.LeftButton:
+            event.ignore()  # 확대 전에는 타일이 선택을 처리한다
+            return
+        self.pressed.emit()
+        self._drag = (event.position(), QPointF(self.center))
+        self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        event.accept()
+
+    def mouseMoveEvent(self, event):
+        if self._drag is None or self.image is None:
+            event.ignore()
+            return
+        start, center = self._drag
+        crop = self._crop_rect()
+        area = self.contentsRect()
+        scale = min(area.width() / crop.width(), area.height() / crop.height())
+        delta = event.position() - start
+        self._set_center(
+            center.x() - delta.x() / scale / self.image.width(),
+            center.y() - delta.y() / scale / self.image.height(),
+        )
+        self.show_image(self.image)
+        event.accept()
+
+    def mouseDoubleClickEvent(self, event):
+        event.ignore()  # 더블클릭은 타일이 크게 보기/되돌리기로 처리한다
+
+    def mouseReleaseEvent(self, event):
+        if self._drag is None:
+            event.ignore()
+            return
+        self._drag = None
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        event.accept()
+
+
 class CameraTile(QFrame):
     occupancy_ready = pyqtSignal(int, dict)
     picked = pyqtSignal(int)
@@ -408,7 +605,7 @@ class CameraTile(QFrame):
         self._resume_after_edit = False
         self.setObjectName("heroCard")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip("클릭: 선택 · 더블클릭: 크게 보기 / 되돌리기")
+        self.setToolTip("클릭: 선택 · 더블클릭: 크게 보기 / 되돌리기 · 크게 보기에서 휠: 확대, 끌기: 이동")
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 8, 10, 8)
@@ -437,7 +634,8 @@ class CameraTile(QFrame):
         header.addWidget(self.clock)
         layout.addLayout(header)
 
-        self.screen = QLabel(PLACEHOLDER)
+        self.screen = ZoomScreen(PLACEHOLDER)
+        self.screen.pressed.connect(lambda: self.picked.emit(self.index))
         self.screen.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.screen.setMinimumSize(360, 220)
         self.screen.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -468,6 +666,7 @@ class CameraTile(QFrame):
 
     def set_zoomed(self, zoomed: bool) -> None:
         self._zoomed = zoomed
+        self.screen.set_zoomable(zoomed)
         self._refresh_edit_button()
 
     def _refresh_edit_button(self) -> None:
@@ -538,6 +737,8 @@ class CameraTile(QFrame):
         name = Path(path).name
         self.name_label.setText(name)
         self.name_label.setToolTip(str(path))
+        self.screen.image = None
+        self.screen.reset_zoom()
         self.screen.setText(f"{name}\n\n▶ 재생을 누르면 시작합니다")
         stream_id, spaces = load_layout_for_video(path, confirmed_only=True)
         if spaces:
@@ -578,11 +779,7 @@ class CameraTile(QFrame):
     def _paint_screen(self) -> None:
         if self.last_image is None or self.last_image.isNull():
             return
-        self.screen.setPixmap(QPixmap.fromImage(self.last_image).scaled(
-            self.screen.size(),
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        ))
+        self.screen.show_image(self.last_image)
 
     def resizeEvent(self, event):
         # 크게 보기·되돌리기로 크기가 바뀌면 멈춘 화면도 새 크기로 다시 그린다.
@@ -675,7 +872,7 @@ class MonitorPage(QWidget):
             chip.setStyleSheet("color:#8b9bb0;font-size:11px;")
             legend.addWidget(chip)
         legend.addStretch(1)
-        legend_hint = _hint("클릭: 선택 · 더블클릭: 크게 보기 (칸 편집)")
+        legend_hint = _hint("클릭: 선택 · 더블클릭: 크게 보기 (휠 확대 · 칸 편집)")
         legend_hint.setWordWrap(False)
         legend.addWidget(legend_hint)
         root.addLayout(legend)
@@ -738,15 +935,32 @@ class MonitorPage(QWidget):
         self.edit_btn = QPushButton("✎ 칸 편집")
         self.edit_btn.setToolTip("칸 모양 편집 · 선택한 화면을 크게 띄우고 그 자리에서 칸 꼭짓점을 옮기거나 칸을 추가·삭제합니다")
         self.edit_btn.clicked.connect(self.edit_layout_polygons)
+        self.dup_btn = QPushButton("중복 칸 찾기")
+        self.dup_btn.setToolTip(
+            "확정한 화면들을 서로 겹쳐 보고 같은 칸에 같은 이름을 붙입니다(전체 현황에서 한 칸으로 셈). "
+            "두 화면에서 같은 칸 하나의 이름을 먼저 맞춰 두면 그 칸을 기준으로 더 정확히 찾습니다. "
+            "바꾸기 전에 결과를 보여 주고 묻습니다."
+        )
+        self.dup_btn.clicked.connect(self.find_duplicate_spaces)
+        self._dup_worker: DuplicateWorker | None = None
+        self._dup_context: list[tuple[int, str, list[dict]]] = []
         self._layout_bar.addWidget(_divider())
         self._layout_bar.addWidget(QLabel("주차칸"))
         self._layout_bar.addWidget(self.layout_btn)
         self._layout_bar.addWidget(self.edit_btn)
+        self._layout_bar.addWidget(self.dup_btn)
 
         card, box = _section("칸 이름")
         self.space_list = QListWidget()
         self.space_list.setMinimumHeight(100)
         self.space_list.currentItemChanged.connect(self._fill_space_name)
+        self.space_list.setToolTip("칸을 고르면 모든 화면에서 같은 이름의 칸이 함께 깜빡입니다 · Esc: 강조 끄기")
+        # 사용자가 고른 칸 이름. 화면을 바꿔도 같은 칸이 있으면 계속 강조한다.
+        self._highlight_name: str | None = None
+        self._reloading_spaces = False
+        clear_highlight = QShortcut(QKeySequence("Escape"), self.space_list)
+        clear_highlight.setContext(Qt.ShortcutContext.WidgetShortcut)
+        clear_highlight.activated.connect(lambda: self._highlight_space(None))
         box.addWidget(self.space_list, 1)
         self.space_name = QLineEdit()
         self.space_name.setPlaceholderText("예: A-01 (Enter로 적용)")
@@ -850,9 +1064,9 @@ class MonitorPage(QWidget):
         if self._zoomed is None:
             self.status_message.emit("전체 화면 보기")
         elif is_layout_confirmed(self.tiles[index].path or ""):
-            self.status_message.emit(f"CAM {index + 1:02d} 크게 보기 · 위쪽 ‘✎ 칸 편집’으로 바로 고칠 수 있습니다")
+            self.status_message.emit(f"CAM {index + 1:02d} 크게 보기 · 휠: 확대 · 끌기: 이동 · 위쪽 ‘✎ 칸 편집’으로 바로 고칠 수 있습니다")
         else:
-            self.status_message.emit(f"CAM {index + 1:02d} 크게 보기 · 더블클릭하면 돌아갑니다")
+            self.status_message.emit(f"CAM {index + 1:02d} 크게 보기 · 휠: 확대 · 끌기: 이동 · 더블클릭하면 돌아갑니다")
 
     def _editing_tile(self) -> CameraTile | None:
         return next((tile for tile in self.tiles if tile.editing), None)
@@ -865,7 +1079,7 @@ class MonitorPage(QWidget):
             return
         for widget in (
             self.layout_btn, self.edit_btn, self.space_list, self.space_name, self.name_btn, self.delete_btn,
-            self.delete_all_btn,
+            self.delete_all_btn, self.dup_btn,
         ):
             widget.setEnabled(False)
         self.guide.setText(
@@ -931,20 +1145,52 @@ class MonitorPage(QWidget):
         return self.tiles[min(self.selected_index, len(self.tiles) - 1)]
 
     def _reload_space_list(self):
-        self.space_list.clear()
         tile = self._selected_tile()
         confirmed = bool(tile and tile.path and is_layout_confirmed(tile.path))
-        if confirmed:
-            _stream_id, spaces = load_layout_for_video(tile.path, confirmed_only=True)
-            for index, space in enumerate(spaces):
-                item = QListWidgetItem(str(space.get("space_id") or f"S{index + 1:03d}"))
-                item.setData(Qt.ItemDataRole.UserRole, index)
-                self.space_list.addItem(item)
-            if self.space_list.count():
-                self.space_list.setCurrentRow(0)
-        else:
-            self.space_name.clear()
+        keep = None
+        self._reloading_spaces = True
+        try:
+            self.space_list.clear()
+            if confirmed:
+                _stream_id, spaces = load_layout_for_video(tile.path, confirmed_only=True)
+                for index, space in enumerate(spaces):
+                    name = str(space.get("space_id") or f"S{index + 1:03d}")
+                    item = QListWidgetItem(name)
+                    item.setData(Qt.ItemDataRole.UserRole, index)
+                    self.space_list.addItem(item)
+                    if keep is None and name == self._highlight_name:
+                        keep = index
+                if self.space_list.count():
+                    # 강조하던 칸이 이 화면에도 있으면 그 칸을 계속 고른다. 없으면 첫 칸(강조 없이).
+                    self.space_list.setCurrentRow(keep if keep is not None else 0)
+            else:
+                self.space_name.clear()
+        finally:
+            self._reloading_spaces = False
+        # 칸 모양·이름이 바뀌었을 수 있으니 강조를 다시 그린다.
+        self._highlight_space(self._highlight_name if keep is not None else None, announce=False)
         self._update_side(tile, confirmed)
+
+    def _highlight_space(self, name: str | None, *, announce: bool = True) -> None:
+        """모든 화면에서 이름이 같은 칸을 깜빡이게 한다. 이름이 같으면 전체 현황에서 한 칸이다."""
+        self._highlight_name = name or None
+        seen = []
+        for tile in self.tiles:
+            polygons = []
+            if self._highlight_name and tile.path and is_layout_confirmed(tile.path):
+                _stream_id, spaces = load_layout_for_video(tile.path, confirmed_only=True)
+                polygons = [s["points"] for s in spaces if str(s.get("space_id")) == self._highlight_name]
+            tile.screen.set_highlight(polygons)
+            if polygons:
+                seen.append(f"CAM {tile.index + 1:02d}")
+        if not announce:
+            return
+        if not self._highlight_name:
+            self.status_message.emit("칸 강조 끔")
+        elif len(seen) > 1:
+            self.status_message.emit(f"칸 {self._highlight_name} · 같은 칸이 {', '.join(seen)}에 보입니다")
+        elif seen:
+            self.status_message.emit(f"칸 {self._highlight_name} · {seen[0]}에서만 보입니다")
 
     def _update_side(self, tile: CameraTile | None, confirmed: bool):
         """선택한 화면 상태에 맞춰 안내 문구와 버튼을 바꾼다."""
@@ -977,10 +1223,13 @@ class MonitorPage(QWidget):
             self.edit_btn, self.space_list, self.space_name, self.name_btn, self.delete_btn, self.delete_all_btn
         ):
             widget.setEnabled(confirmed)
+        self.dup_btn.setEnabled(self._dup_worker is None)
         self._lock_for_edit(self._editing_tile() is not None)
 
     def _fill_space_name(self, current, _previous):
         self.space_name.setText(current.text() if current is not None else "")
+        if not self._reloading_spaces:
+            self._highlight_space(current.text() if current is not None else None)
 
     def rename_selected_space(self):
         tile = self._selected_tile()
@@ -996,6 +1245,8 @@ class MonitorPage(QWidget):
         if index < 0 or index >= len(spaces):
             return
         spaces[index]["space_id"] = name
+        if self._highlight_name is not None:
+            self._highlight_name = name  # 강조 중이면 새 이름으로 계속 강조
         was_playing = bool(tile.worker and tile.worker.isRunning() and not tile.worker._paused)
         detect = tile.worker.detect if tile.worker else self.detect_box.isChecked()
         stream_id = stream_id_from_video(tile.path)
@@ -1207,6 +1458,99 @@ class MonitorPage(QWidget):
         except Exception as exc:
             QMessageBox.warning(self, "주차칸 확정 실패", str(exc))
             self.status_message.emit(f"레이아웃 실패: {exc}")
+
+    def find_duplicate_spaces(self):
+        """확정된 화면끼리 같은 칸을 찾는다. 계산은 DuplicateWorker에서 돈다."""
+        if self._dup_worker is not None:
+            return
+        context = []
+        images = []
+        for tile in self.tiles:
+            if not tile.path or not is_layout_confirmed(tile.path):
+                continue
+            _stream_id, spaces = load_layout_for_video(tile.path, confirmed_only=True)
+            frame = tile.raw_frame()
+            if not spaces or frame is None:
+                continue
+            context.append((tile.index, tile.path, spaces))
+            images.append(frame)
+        if len(context) < 2:
+            QMessageBox.information(
+                self, "중복 칸 찾기", "주차칸을 확정한 화면이 두 개 이상 있어야 서로 비교할 수 있습니다."
+            )
+            return
+        self._dup_context = context
+        self._dup_worker = DuplicateWorker(
+            images,
+            [spaces for _i, _p, spaces in context],
+            [camera_calibration(path) for _i, path, _s in context],
+        )
+        self._dup_worker.found.connect(self._on_duplicates_found)
+        self._dup_worker.failed.connect(self._on_duplicates_failed)
+        self._dup_worker.finished.connect(self._on_duplicate_worker_done)
+        self.dup_btn.setEnabled(False)
+        self.dup_btn.setText("찾는 중…")
+        self.status_message.emit(f"화면 {len(context)}개에서 같은 칸을 찾는 중… (처음엔 모델을 올리느라 몇 초 걸립니다)")
+        self._dup_worker.start()
+
+    def _on_duplicate_worker_done(self):
+        worker, self._dup_worker = self._dup_worker, None
+        if worker is not None:
+            worker.deleteLater()
+        self.dup_btn.setText("중복 칸 찾기")
+        self.dup_btn.setEnabled(self._editing_tile() is None)
+
+    def _on_duplicates_failed(self, message: str):
+        QMessageBox.warning(self, "중복 칸 찾기 실패", message)
+        self.status_message.emit(f"중복 칸 찾기 실패: {message}")
+
+    def _on_duplicates_found(self, result: MatchResult):
+        context = self._dup_context
+        if not result.renames:
+            hint = "두 화면에서 같은 칸 하나를 골라 이름을 똑같이 바꾼 뒤 다시 누르면, 그 칸을 기준으로 주변 칸을 찾습니다."
+            if not result.feature_available:
+                hint = "특징점 매칭(lightglue)이 설치되어 있지 않습니다. " + hint
+            QMessageBox.information(self, "중복 칸 찾기", f"새로 합칠 같은 칸을 찾지 못했습니다.\n\n{hint}")
+            self.status_message.emit("중복 칸 없음")
+            return
+        lines = []
+        for (camera, index), name in sorted(result.renames.items()):
+            tile_index, _path, spaces = context[camera]
+            lines.append(f"CAM {tile_index + 1:02d}  {spaces[index]['space_id']} → {name}")
+        shown = "\n".join(lines[:15]) + (f"\n… 외 {len(lines) - 15}개" if len(lines) > 15 else "")
+        answer = QMessageBox.question(
+            self,
+            "중복 칸 찾기",
+            f"같은 칸 {len(lines)}개를 찾았습니다. 아래처럼 이름을 바꾸면 전체 현황에서 한 칸으로 셉니다.\n\n"
+            f"{shown}\n\n바꿀까요?",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            self.status_message.emit("중복 칸 이름 변경 취소")
+            return
+        by_camera: dict[int, dict[int, str]] = {}
+        for (camera, index), name in result.renames.items():
+            by_camera.setdefault(camera, {})[index] = name
+        changed = 0
+        for camera, updates in by_camera.items():
+            tile_index, path, before = context[camera]
+            tile = self.tiles[tile_index] if tile_index < len(self.tiles) else None
+            _stream_id, spaces = load_layout_for_video(path, confirmed_only=True)
+            # 찾는 동안 칸을 고쳤으면 그 화면은 건너뛴다.
+            if tile is None or tile.path != path or [s["space_id"] for s in spaces] != [s["space_id"] for s in before]:
+                continue
+            for index, name in updates.items():
+                spaces[index]["space_id"] = name
+                changed += 1
+            try:
+                rel = Path(path).resolve().relative_to(OBSERVE_DIR.resolve()).as_posix()
+            except ValueError:
+                rel = Path(path).name
+            save_layout(stream_id_from_video(path), spaces, source_video=rel, confirmed=True)
+            if tile.worker and tile.worker.isRunning():
+                tile.worker.request_reload()
+        self._tile_states.clear()
+        self._reload_space_list()
+        self.status_message.emit(f"같은 칸 {changed}개 이름 맞춤 · 전체 현황에서 한 칸으로 셉니다")
 
     def toggle_all(self):
         if self._playing:
